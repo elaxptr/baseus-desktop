@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use btleplug::api::{
-    BDAddr, Central, Manager as _, Peripheral as _, PeripheralProperties, ScanFilter, WriteType,
+    Central, Manager as _, Peripheral as _, PeripheralProperties, ScanFilter, WriteType,
 };
-use btleplug::platform::{Adapter, Manager, Peripheral};
+use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::StreamExt;
 use uuid::Uuid;
 
@@ -16,7 +16,9 @@ const SCAN_POLL: Duration = Duration::from_millis(500);
 
 /// Devices found to lack the control service, kept for the life of the process so later
 /// attempts don't connect them again (each try pages the earbuds' classic audio device).
-static NOT_CONTROL: Mutex<BTreeSet<BDAddr>> = Mutex::new(BTreeSet::new());
+/// Keyed by `PeripheralId`, not address: CoreBluetooth hides MACs and reports every
+/// peripheral as `00:00:00:00:00:00`, so one rejection would hide them all.
+static NOT_CONTROL: Mutex<BTreeSet<PeripheralId>> = Mutex::new(BTreeSet::new());
 
 pub struct GattTransport {
     peripheral: Peripheral,
@@ -234,19 +236,19 @@ async fn try_candidate(
     peripheral: Peripheral,
     device: DeviceMatch<'_>,
     by_service: bool,
-    rejected: &mut BTreeSet<BDAddr>,
+    rejected: &mut BTreeSet<PeripheralId>,
 ) -> Result<Option<GattTransport>, TransportError> {
-    let address = peripheral.address();
+    let id = peripheral.id();
     match connect_with_uuids(peripheral, device).await {
         Ok(transport) => Ok(Some(transport)),
         Err(e) if !by_service || matches!(e, TransportError::ServiceNotFound) => {
-            tracing::info!("{address} is not the control device ({e}), trying the next match");
+            tracing::info!("{id:?} is not the control device ({e}), trying the next match");
             if matches!(e, TransportError::ServiceNotFound) {
                 if let Ok(mut known) = NOT_CONTROL.lock() {
-                    known.insert(address);
+                    known.insert(id.clone());
                 }
             }
-            rejected.insert(address);
+            rejected.insert(id);
             Ok(None)
         }
         Err(e) => Err(e),
@@ -260,20 +262,20 @@ async fn find_matches(
     adapter: &Adapter,
     devices: &[DeviceMatch<'_>],
     nearby: &mut BTreeSet<String>,
-    rejected: &BTreeSet<BDAddr>,
+    rejected: &BTreeSet<PeripheralId>,
 ) -> btleplug::Result<Vec<(Peripheral, usize, bool)>> {
     let mut by_service = Vec::new();
     let mut by_name = Vec::new();
     for p in adapter.peripherals().await? {
-        if rejected.contains(&p.address()) {
+        if rejected.contains(&p.id()) {
             continue;
         }
         let Ok(Some(props)) = p.properties().await else {
             continue;
         };
         tracing::debug!(
-            "peripheral {} name={:?} services={:?}",
-            p.address(),
+            "peripheral {:?} name={:?} services={:?}",
+            p.id(),
             props.local_name,
             props.services
         );

@@ -28,7 +28,6 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
-tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -39,3 +38,7 @@ tracing  = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs-next = "2"
 
+
+# Only Windows ships signed updater artifacts; see `lib.rs`.
+[target.'cfg(target_os = "windows")'.dependencies]
+tauri-plugin-updater = "2"
