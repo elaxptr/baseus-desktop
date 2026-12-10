@@ -10,6 +10,13 @@ pub mod ble_uuids {
     pub const NOTIFY: &str = "654b749c-e37f-ae1f-ebab-40ca133e3690";
 }
 
+pub mod spp_uuids {
+    /// Classic Serial Port profile (RFCOMM channel 1). Also a working control
+    /// channel for the Bass BC1 — the one the official app uses — kept as a
+    /// fallback for when its BLE peripheral is not advertising.
+    pub const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatteryState {
     pub left_pct: u8,
@@ -34,33 +41,20 @@ impl AncMode {
             BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra => {
                 &[AncMode::Off, AncMode::Anc, AncMode::Transparency]
             }
+            // Open-ear clip-ons: no noise control at all.
+            BaseusModel::BassBc1 => &[],
         }
     }
 }
 
+/// One EQ preset a model offers: the wire ID the device reports/accepts and
+/// the label the official app shows for it. Preset IDs are model-specific
+/// bytes (the BP1 Ultra's Podcast is `0x10`, the BC1's presets start at `0x00`
+/// and skip to `0x03`, …), so presets travel as raw IDs end to end.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EqPreset {
-    Balanced = 0,
-    BassBoost = 1,
-    Voice = 2,
-    Clear = 3,
-}
-
-impl EqPreset {
-    pub fn from_byte(b: u8) -> Option<Self> {
-        match b {
-            0 => Some(Self::Balanced),
-            1 => Some(Self::BassBoost),
-            2 => Some(Self::Voice),
-            3 => Some(Self::Clear),
-            _ => None,
-        }
-    }
-
-    pub fn to_byte(self) -> u8 {
-        self as u8
-    }
+pub struct EqPresetInfo {
+    pub id: u8,
+    pub label: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,7 +80,10 @@ pub enum DeviceEvent {
     BassBoostUpdate(BassBoost),
     FirmwareUpdate(FirmwareVersion),
     WearUpdate(WearState),
-    EqPresetUpdate(EqPreset),
+    /// Active EQ preset ID (model-specific byte, see [`EqPresetInfo`]). IDs the
+    /// desktop app does not offer (e.g. `0x65` custom EQ) are reported as-is;
+    /// the UI then simply shows no preset selected.
+    EqPresetUpdate(u8),
     Connected,
     Disconnected,
 }
@@ -121,17 +118,23 @@ pub struct CaseState {
 pub enum BaseusModel {
     Bp1ProAnc,
     Bp1Ultra,
+    BassBc1,
 }
 
 impl BaseusModel {
     pub fn all() -> &'static [BaseusModel] {
-        &[BaseusModel::Bp1ProAnc, BaseusModel::Bp1Ultra]
+        &[
+            BaseusModel::Bp1ProAnc,
+            BaseusModel::Bp1Ultra,
+            BaseusModel::BassBc1,
+        ]
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
             BaseusModel::Bp1ProAnc => "Bass BP1 Pro ANC",
             BaseusModel::Bp1Ultra => "Bass BP1 Ultra",
+            BaseusModel::BassBc1 => "Bass BC1",
         }
     }
 
@@ -156,6 +159,13 @@ impl BaseusModel {
             // Ultra is found through the shared service UUID instead and identified
             // by its wire format (see `from_wire_format`).
             BaseusModel::Bp1Ultra => &[],
+            // Classic name from the bonded device; matches are by name only —
+            // the BC1 has no BLE advertisement to key on (see `service_uuid`).
+            // First the LE name ("Bass BC1", seen on its BLE peripheral), then
+            // the classic name ("Baseus Bass BC1", the bonded SPP device).
+            // The desktop app registers one match entry per name, in this
+            // order: BLE first, SPP fallback second.
+            BaseusModel::BassBc1 => &["Bass BC1", "Baseus Bass BC1"],
         }
     }
 
@@ -168,22 +178,28 @@ impl BaseusModel {
     /// first notification.
     pub fn service_uuid(self) -> &'static str {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra => ble_uuids::SERVICE,
+            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra | BaseusModel::BassBc1 => {
+                ble_uuids::SERVICE
+            }
         }
     }
 
     /// GATT (notify_uuid, write_uuid) for BLE control.
-    /// Confirmed via nRF Connect (BP1 Pro) and a WinRT GATT dump (BP1 Ultra).
+    /// Confirmed via nRF Connect (BP1 Pro), a WinRT GATT dump (BP1 Ultra), and
+    /// a BlueZ attribute dump of the BC1's LE peripheral (same service and
+    /// characteristics). SPP fallback entries ignore these.
     pub fn gatt_uuids(self) -> (&'static str, &'static str) {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra => (ble_uuids::NOTIFY, ble_uuids::WRITE),
+            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra | BaseusModel::BassBc1 => {
+                (ble_uuids::NOTIFY, ble_uuids::WRITE)
+            }
         }
     }
 
     /// Frame envelope this model speaks.
     pub fn wire_format(self) -> WireFormat {
         match self {
-            BaseusModel::Bp1ProAnc => WireFormat::Plain,
+            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 => WireFormat::Plain,
             BaseusModel::Bp1Ultra => WireFormat::Crc,
         }
     }
@@ -204,7 +220,7 @@ impl BaseusModel {
     /// The BP1 Ultra exposes five discrete levels (`34 01 01`…`34 01 05`).
     pub fn anc_levels(self) -> Option<u8> {
         match self {
-            BaseusModel::Bp1ProAnc => None,
+            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 => None,
             BaseusModel::Bp1Ultra => Some(5),
         }
     }
@@ -215,6 +231,7 @@ impl BaseusModel {
         match self {
             BaseusModel::Bp1ProAnc => &[AncMode::Anc, AncMode::Transparency],
             BaseusModel::Bp1Ultra => &[AncMode::Anc],
+            BaseusModel::BassBc1 => &[],
         }
     }
 
@@ -223,6 +240,8 @@ impl BaseusModel {
         match self {
             BaseusModel::Bp1ProAnc => None,
             BaseusModel::Bp1Ultra => Some(3),
+            // On/off only — presented as a single level.
+            BaseusModel::BassBc1 => Some(1),
         }
     }
 
@@ -238,10 +257,90 @@ impl BaseusModel {
 
     /// Whether the find-my-earbuds command is known for this model. The BP1 Ultra
     /// opcode was not captured (the official app gates the feature behind a login).
+    /// Whether the model reports case battery at all (the `27` frame).
+    /// The BC1 never sends one — in the dump, on seating a bud, or on query —
+    /// so the UI hides the case card rather than showing a permanent "–".
+    pub fn supports_case_battery(self) -> bool {
+        match self {
+            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra => true,
+            BaseusModel::BassBc1 => false,
+        }
+    }
+
     pub fn supports_find_earbud(self) -> bool {
         match self {
-            BaseusModel::Bp1ProAnc => true,
+            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 => true,
             BaseusModel::Bp1Ultra => false,
+        }
+    }
+
+    /// EQ presets this model offers in the desktop app, in display order.
+    /// The BC1's official app also has a Customizable EQ (ID `0x65`); custom
+    /// curves are not offered here (no slider UI yet).
+    pub fn eq_presets(self) -> &'static [EqPresetInfo] {
+        match self {
+            BaseusModel::Bp1ProAnc => &[
+                EqPresetInfo {
+                    id: 0x00,
+                    label: "Balanced",
+                },
+                EqPresetInfo {
+                    id: 0x01,
+                    label: "Bass Boost",
+                },
+                EqPresetInfo {
+                    id: 0x02,
+                    label: "Voice",
+                },
+                EqPresetInfo {
+                    id: 0x03,
+                    label: "Clear",
+                },
+            ],
+            BaseusModel::Bp1Ultra => &[
+                EqPresetInfo {
+                    id: 0x00,
+                    label: "Baseus Classic",
+                },
+                EqPresetInfo {
+                    id: 0x01,
+                    label: "Powerful Bass",
+                },
+                EqPresetInfo {
+                    id: 0x10,
+                    label: "Podcast",
+                },
+                EqPresetInfo {
+                    id: 0x09,
+                    label: "Clear Treble",
+                },
+            ],
+            BaseusModel::BassBc1 => &[
+                EqPresetInfo {
+                    id: 0x00,
+                    label: "Baseus Classic",
+                },
+                EqPresetInfo {
+                    id: 0x03,
+                    label: "Hi-Fi Live",
+                },
+                EqPresetInfo {
+                    id: 0x07,
+                    label: "Jazz",
+                },
+                EqPresetInfo {
+                    id: 0x09,
+                    label: "Treble Boost",
+                },
+                EqPresetInfo {
+                    id: 0x0A,
+                    label: "Acoustic",
+                },
+                EqPresetInfo {
+                    id: 0x0B,
+                    label: "Rock Classic",
+                },
+            ],
         }
     }
 
@@ -324,6 +423,23 @@ mod tests {
             );
         }
         assert_eq!(BaseusModel::from_advertising_name("Bass BP1 NC"), None);
+    }
+
+    #[test]
+    fn bass_bc1_names_resolve() {
+        for name in ["Bass BC1", "BASEUS BASS BC1", " baseus bass bc1 "] {
+            assert_eq!(
+                BaseusModel::from_advertising_name(name),
+                Some(BaseusModel::BassBc1),
+                "{name:?}"
+            );
+        }
+        // The Lite is a different product with its own (uncaptured) protocol.
+        assert_eq!(
+            BaseusModel::from_advertising_name("Baseus Bass BC1 Lite"),
+            None
+        );
+        assert!(AncMode::supported_by(BaseusModel::BassBc1).is_empty());
     }
 
     #[test]

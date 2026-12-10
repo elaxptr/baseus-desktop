@@ -12,6 +12,15 @@ All notable changes to this project are documented here. Format loosely follows
 - **New app icon** in place of the default Tauri one; the window is 60 px taller.
 
 ### Added
+- **Bass BC1 support** (firmware 1.0.13): battery (L/R), 6 EQ presets, bass boost
+  on/off, low-latency mode and find-my-earbuds. The BC1 advertises the BP1
+  GATT service under the short LE name `Bass BC1` (a second Bluetooth entry
+  next to the classic paired device), so it connects over BLE like the BP1s —
+  matched by name+service so it isn't claimed by the BP1 Pro entries — with a
+  new Classic SPP (RFCOMM) transport on Linux as fallback. EQ presets travel
+  as model-specific IDs now, so the preset list is per-model (BP1 Pro / BP1
+  Ultra lists unchanged). Captured from the official app's SPP traffic and
+  verified on a physical BC1 over both transports.
 - **BP1 Ultra extras:** bass boost (Off / 1 / 2 / 3) and spatial audio under Sound,
   wind-noise reduction under Noise control, and the earbuds' firmware version in
   Settings. The state is read from the buds on connect and re-read after every change.

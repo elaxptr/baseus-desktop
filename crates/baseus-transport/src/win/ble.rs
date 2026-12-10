@@ -9,7 +9,7 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt;
 use uuid::Uuid;
 
-use crate::{DeviceMatch, TransportError};
+use crate::{spp::SppTransport, DeviceMatch, DeviceTransport, TransportError, TransportKind};
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 const SCAN_POLL: Duration = Duration::from_millis(500);
@@ -27,7 +27,7 @@ pub struct GattTransport {
 
 impl GattTransport {
     /// Connect to a single known device.
-    pub async fn connect(device: DeviceMatch<'_>) -> Result<Self, TransportError> {
+    pub async fn connect(device: DeviceMatch<'_>) -> Result<DeviceTransport, TransportError> {
         Self::connect_any(std::slice::from_ref(&device))
             .await
             .map(|(t, _)| t)
@@ -35,7 +35,9 @@ impl GattTransport {
 
     /// Scan for any of the provided devices and connect to the first one found.
     /// Returns the transport and the index of the matched entry.
-    pub async fn connect_any(devices: &[DeviceMatch<'_>]) -> Result<(Self, usize), TransportError> {
+    pub async fn connect_any(
+        devices: &[DeviceMatch<'_>],
+    ) -> Result<(DeviceTransport, usize), TransportError> {
         let adapter = get_adapter().await?;
         // Names of non-matching devices seen along the way, reported on failure.
         let mut nearby = BTreeSet::new();
@@ -235,10 +237,25 @@ async fn try_candidate(
     device: DeviceMatch<'_>,
     by_service: bool,
     rejected: &mut BTreeSet<BDAddr>,
-) -> Result<Option<GattTransport>, TransportError> {
+) -> Result<Option<DeviceTransport>, TransportError> {
     let address = peripheral.address();
+    // SPP models (Bass BC1) have no GATT control service to discover: the
+    // peripheral btleplug found by name/service is the classic device, and
+    // the control channel is an RFCOMM socket to its address. A failed page
+    // just means "not the reachable control device" — skip it like a
+    // name-only GATT miss instead of aborting the whole search.
+    if device.kind == TransportKind::Spp {
+        return match SppTransport::connect(address.into_inner()) {
+            Ok(transport) => Ok(Some(DeviceTransport::Spp(transport))),
+            Err(e) => {
+                tracing::info!("{address} is not reachable over SPP ({e}), trying the next match");
+                rejected.insert(address);
+                Ok(None)
+            }
+        };
+    }
     match connect_with_uuids(peripheral, device).await {
-        Ok(transport) => Ok(Some(transport)),
+        Ok(transport) => Ok(Some(DeviceTransport::Ble(transport))),
         Err(e) if !by_service || matches!(e, TransportError::ServiceNotFound) => {
             tracing::info!("{address} is not the control device ({e}), trying the next match");
             if matches!(e, TransportError::ServiceNotFound) {
@@ -300,12 +317,31 @@ async fn find_matches(
 /// BlueZ surfaces only intermittently, so it is a fallback rather than the key.
 /// Returns the entry's index and whether the service UUID (rather than the name) matched.
 fn match_index(devices: &[DeviceMatch<'_>], props: &PeripheralProperties) -> Option<(usize, bool)> {
-    if let Some(idx) = devices.iter().position(|d| {
-        Uuid::parse_str(d.service_uuid).is_ok_and(|want| props.services.contains(&want))
-    }) {
+    let local = props.local_name.as_deref().map(str::trim);
+    let by_service = |d: &DeviceMatch<'_>| {
+        d.kind == TransportKind::Ble
+            && Uuid::parse_str(d.service_uuid).is_ok_and(|want| props.services.contains(&want))
+    };
+    // 1. Exact service + name. Several models share the BP1 GATT service, so
+    //    when the advertised name is present it must win over an earlier
+    //    same-service entry (e.g. the BC1's LE peripheral, named "Bass BC1",
+    //    must not be claimed by the BP1 Pro entries).
+    if let Some(local) = local {
+        if let Some(idx) = devices
+            .iter()
+            .position(|d| by_service(d) && d.name.eq_ignore_ascii_case(local))
+        {
+            return Some((idx, true));
+        }
+    }
+    // 2. Service only (BLE). SPP entries must not match this way: the Serial
+    //    Port profile UUID is generic to every classic headset, so it would
+    //    match unrelated earbuds — SPP models are matched by name only.
+    if let Some(idx) = devices.iter().position(by_service) {
         return Some((idx, true));
     }
-    let local = props.local_name.as_deref()?.trim();
+    // 3. Name only, any transport.
+    let local = local?;
     devices
         .iter()
         .position(|d| d.name.eq_ignore_ascii_case(local))

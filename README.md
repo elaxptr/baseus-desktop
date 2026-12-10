@@ -16,6 +16,14 @@ the `-setup.exe` on Windows (it updates itself), or the `.deb` / `.AppImage` on 
 |---|---|---|---|---|---|
 | Bass BP1 Pro ANC | ✅ Verified | ✅ L/R/case | ✅ 3-mode + strength | ✅ 4 presets | ✅ Low-latency toggle |
 | Bass BP1 Ultra | ✅ Verified (fw 1.0.26) | ✅ L/R/case | ✅ 3-mode + 5 levels, wind reduction | ✅ 4 presets, bass boost, spatial audio | ✅ Low-latency toggle |
+| Bass BC1 | ✅ Verified (fw 1.0.13) | ✅ L/R (case % not reported) | — (open-ear, no ANC) | ✅ 6 presets, bass boost on/off | ✅ Low-latency toggle |
+
+The Bass BC1 connects over BLE like the BP1s (it shows up as a second,
+shorter-named device, `Bass BC1`), with a Classic SPP fallback on Linux for
+when its BLE peripheral isn't advertising — for that path the buds must
+already be paired with the computer. Either way, close the Baseus app on
+your phone while using this app: the buds serve one control session at a
+time. See [docs/protocol/bass-bc1.md](docs/protocol/bass-bc1.md).
 
 The BP1 Ultra has no find-my-earbuds support yet: the official app only offers it to
 logged-in accounts, so the command was not captured. The buds may also refuse low-latency

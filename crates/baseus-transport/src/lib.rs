@@ -81,7 +81,7 @@ impl BluetoothTransport for MockTransport {
     }
 }
 
-/// How to recognise and talk to one earbud model over BLE.
+/// How to recognise and talk to one earbud model.
 ///
 /// `service_uuid` is the match key: it is carried in the advertisement itself, so it
 /// is visible on every backend. `name` is only a fallback for devices whose service
@@ -92,6 +92,47 @@ pub struct DeviceMatch<'a> {
     pub service_uuid: &'a str,
     pub notify_uuid: &'a str,
     pub write_uuid: &'a str,
+    /// Which wire carries the control protocol for this model.
+    pub kind: TransportKind,
 }
 
+/// Control-channel kind for a model: BLE GATT (btleplug) or Classic SPP/RFCOMM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportKind {
+    Ble,
+    Spp,
+}
+
+/// A connected control channel, whatever wire it arrived on. Both variants
+/// present the same byte-stream interface (raw frames out, notifications in);
+/// only discovery and framing of the underlying link differ.
+pub enum DeviceTransport {
+    Ble(win::ble::GattTransport),
+    Spp(spp::SppTransport),
+}
+
+impl DeviceTransport {
+    pub async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        match self {
+            DeviceTransport::Ble(t) => t.send(data).await,
+            DeviceTransport::Spp(t) => t.send(data).await,
+        }
+    }
+
+    pub async fn next_notification(&mut self) -> Result<Vec<u8>, TransportError> {
+        match self {
+            DeviceTransport::Ble(t) => t.next_notification().await,
+            DeviceTransport::Spp(t) => t.next_notification().await,
+        }
+    }
+
+    pub async fn is_connected(&self) -> bool {
+        match self {
+            DeviceTransport::Ble(t) => t.is_connected().await,
+            DeviceTransport::Spp(t) => t.is_connected().await,
+        }
+    }
+}
+
+pub mod spp;
 pub mod win;
