@@ -9,8 +9,9 @@ Bluetooth SPP/RFCOMM is present in the APK only for JieLi-chip OTA firmware upda
 > Scope note: this page describes the Bluetrum CCSDK variant only. The plain
 > `AA`/`BA` family (BP1 Pro ANC, BP1 Ultra, Bowie MC1, Bass BC1) instead uses
 > the proprietary framing in those models' packet tables — over SPP for the
-> official app, and over BLE GATT where the hardware exposes it (BP1s). The
-> BC1 is SPP-only; see [bass-bc1.md](bass-bc1.md).
+> official app, and over BLE GATT where the hardware exposes it (BP1s, and
+> the BC1's LE peripheral). The BC1 supports both transports: BLE GATT, plus
+> Linux SPP as the desktop app's fallback; see [bass-bc1.md](bass-bc1.md).
 
 ## Transport: BLE GATT
 

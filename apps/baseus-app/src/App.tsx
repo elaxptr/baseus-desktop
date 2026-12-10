@@ -62,7 +62,10 @@ export default function App() {
   const [battery, setBattery] = createSignal<BatteryState | null>(null);
   const [caseState, setCaseState] = createSignal<CaseState | null>(null);
   const [wear, setWear] = createSignal<WearState | null>(null);
-  const [eqPreset, setEqPresetSignal] = createSignal<number>(0);
+  // Unknown until the device reports its preset (`eq_preset_update`): models
+  // without EQ readback (BP1 Pro) never report one, so defaulting to an offered
+  // preset would highlight it as active and swallow the first click on it.
+  const [eqPreset, setEqPresetSignal] = createSignal<number | null>(null);
   const [updateVersion, setUpdateVersion] = createSignal<string | null>(null);
   const [issue, setIssue] = createSignal<ConnectionIssue | null>(null);
   const [spatialAudio, setSpatialAudioSignal] = createSignal(false);
@@ -144,7 +147,10 @@ export default function App() {
       setWear(null);
       setFirmware(null);
       setAncModeSignal('off');
-      setEqPresetSignal(info.eq_presets[0]?.id ?? 0);
+      // Back to unknown: the previous connection's preset says nothing about
+      // this device's. Devices with readback report theirs right after
+      // connecting (see the `eq_preset_update` guard above).
+      setEqPresetSignal(null);
       setAncLevel((v) => Math.min(v, info.anc_levels ?? CONTINUOUS_LEVEL_MAX));
     };
 

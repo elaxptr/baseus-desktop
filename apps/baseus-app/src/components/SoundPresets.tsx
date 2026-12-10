@@ -15,9 +15,10 @@ const BARS: number[][] = [
 ];
 
 interface Props {
-  /** Active preset ID (model-specific wire byte), or an ID the model offers
-   *  no button for (e.g. custom EQ set from the phone app). */
-  preset: number;
+  /** Active preset ID (model-specific wire byte), an ID the model offers no
+   *  button for (e.g. custom EQ set from the phone app), or null when the
+   *  active preset is unknown (no readback yet / model without readback). */
+  preset: number | null;
   /** Presets the connected model offers, in display order. */
   presets: EqPresetInfo[];
   onPreset: (id: number) => void;

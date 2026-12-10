@@ -18,10 +18,49 @@ use crate::TransportError;
 /// RFCOMM channel the family uses for control (DLCI 2/3 on the wire).
 pub const SPP_CHANNEL: u8 = 1;
 
+/// One queued SPP frame plus the oneshot the writer thread answers on, so
+/// `send` only reports success once the bytes reached the socket.
+type WriteRequest = (
+    Vec<u8>,
+    tokio::sync::oneshot::Sender<Result<(), TransportError>>,
+);
+
 pub struct SppTransport {
-    write_tx: mpsc::Sender<Vec<u8>>,
+    write_tx: mpsc::Sender<WriteRequest>,
     rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
     connected: Arc<AtomicBool>,
+    /// Extra duplicate of the socket (Linux), kept solely so dropping the
+    /// transport can `shutdown()` the socket and wake the reader thread out
+    /// of its blocking `read`. Always `None` where SPP cannot connect.
+    shutdown: Option<std::fs::File>,
+}
+
+impl SppTransport {
+    #[cfg(target_os = "linux")]
+    fn shutdown_socket(&self) {
+        use std::os::unix::io::AsRawFd;
+
+        if let Some(file) = &self.shutdown {
+            // Socket-level (shared by every duplicate fd): the reader's
+            // blocked `read` returns, and the writer's next write fails.
+            unsafe { libc::shutdown(file.as_raw_fd(), libc::SHUT_RDWR) };
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn shutdown_socket(&self) {
+        let _ = &self.shutdown;
+    }
+}
+
+impl Drop for SppTransport {
+    fn drop(&mut self) {
+        self.connected.store(false, Ordering::SeqCst);
+        // Wake the reader thread (blocked in `read` on its own duplicate fd)
+        // so it and its descriptor don't outlive the transport; the writer
+        // then exits on the closed write channel.
+        self.shutdown_socket();
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -96,19 +135,53 @@ mod platform {
                 unsafe { libc::close(fd) };
                 return Err(TransportError::Io(format!("dup: {err}")));
             }
-            // Safety: both fds are fresh, owned duplicates from `socket`/`dup`.
-            let mut writer = unsafe { std::fs::File::from_raw_fd(fd) };
-            let mut reader = unsafe { std::fs::File::from_raw_fd(read_fd) };
+            let shutdown_fd = unsafe { libc::dup(fd) };
+            if shutdown_fd < 0 {
+                let err = std::io::Error::last_os_error();
+                unsafe {
+                    libc::close(fd);
+                    libc::close(read_fd);
+                }
+                return Err(TransportError::Io(format!("dup: {err}")));
+            }
+            // Safety: all three fds are fresh, owned duplicates from
+            // `socket`/`dup` of the same connection.
+            let writer = unsafe { std::fs::File::from_raw_fd(fd) };
+            let reader = unsafe { std::fs::File::from_raw_fd(read_fd) };
+            let shutdown = unsafe { std::fs::File::from_raw_fd(shutdown_fd) };
 
+            tracing::info!("SPP connected to {}", fmt_addr(&bdaddr));
+            Ok(Self::from_files(writer, reader, shutdown))
+        }
+
+        /// Spawn the writer/reader threads over three duplicate handles of
+        /// one socket: `writer` writes, `reader` reads, `shutdown` wakes the
+        /// reader when the transport is dropped (see [`SppTransport`]'s
+        /// `Drop` impl).
+        fn from_files(
+            mut writer: std::fs::File,
+            mut reader: std::fs::File,
+            shutdown: std::fs::File,
+        ) -> Self {
             let connected = Arc::new(AtomicBool::new(true));
-            let (write_tx, write_rx) = mpsc::channel::<Vec<u8>>();
+            let (write_tx, write_rx) = mpsc::channel::<WriteRequest>();
             let (rx_tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
 
             let writer_connected = connected.clone();
             std::thread::spawn(move || {
-                while let Ok(data) = write_rx.recv() {
-                    if writer.write_all(&data).is_err() {
-                        break;
+                while let Ok((data, reply)) = write_rx.recv() {
+                    match writer.write_all(&data) {
+                        Ok(()) => {
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(e) => {
+                            // Mark disconnected before answering, so the
+                            // caller — which checks `is_connected` right
+                            // after a failed send — sees the socket as down.
+                            writer_connected.store(false, Ordering::SeqCst);
+                            let _ = reply.send(Err(TransportError::Io(format!("SPP write: {e}"))));
+                            break;
+                        }
                     }
                 }
                 writer_connected.store(false, Ordering::SeqCst);
@@ -127,10 +200,17 @@ mod platform {
                             // notification. Split it back into frames so the
                             // layer above sees the same unit it gets over BLE.
                             pending.extend_from_slice(&buf[..n]);
+                            let mut receiver_gone = false;
                             while let Some(frame) = take_frame(&mut pending) {
                                 if rx_tx.send(frame).is_err() {
+                                    receiver_gone = true;
                                     break;
                                 }
+                            }
+                            // Nobody is listening any more: exit the reader
+                            // instead of looping back into `read`.
+                            if receiver_gone {
+                                break;
                             }
                         }
                     }
@@ -138,12 +218,12 @@ mod platform {
                 reader_connected.store(false, Ordering::SeqCst);
             });
 
-            tracing::info!("SPP connected to {}", fmt_addr(&bdaddr));
-            Ok(Self {
+            Self {
                 write_tx,
                 rx,
                 connected,
-            })
+                shutdown: Some(shutdown),
+            }
         }
     }
 
@@ -275,6 +355,92 @@ mod platform {
             let mut buf = vec![0x12, 0x34, 0xAA, 0x23, 0x01];
             assert_eq!(drain_all(&mut buf), vec![vec![0xAA, 0x23, 0x01]]);
         }
+
+        use std::fs::File;
+        use std::io::{Read, Write};
+        use std::os::unix::io::{AsRawFd, FromRawFd};
+        use std::time::{Duration, Instant};
+
+        /// A transport wired to one end of a Unix socketpair (standing in for
+        /// the RFCOMM socket), with the other end as the "earbuds".
+        fn pair_transport() -> (super::super::SppTransport, File) {
+            let mut fds = [0; 2];
+            let ret =
+                unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
+            assert_eq!(ret, 0, "socketpair: {}", std::io::Error::last_os_error());
+            let end = unsafe { File::from_raw_fd(fds[0]) };
+            let peer = unsafe { File::from_raw_fd(fds[1]) };
+            let transport = super::super::SppTransport::from_files(
+                end.try_clone().unwrap(),
+                end.try_clone().unwrap(),
+                end.try_clone().unwrap(),
+            );
+            (transport, peer)
+        }
+
+        #[tokio::test]
+        async fn send_delivers_frame_to_peer() {
+            let (mut transport, mut peer) = pair_transport();
+            transport.send(&[0xBA, 0x02]).await.unwrap();
+            let mut buf = [0u8; 2];
+            peer.read_exact(&mut buf).unwrap();
+            assert_eq!(buf, [0xBA, 0x02]);
+        }
+
+        #[tokio::test]
+        async fn send_reports_failure_when_peer_is_gone() {
+            let (mut transport, peer) = pair_transport();
+            drop(peer);
+            assert!(transport.send(&[0xBA, 0x02]).await.is_err());
+            assert!(!transport.is_connected().await);
+        }
+
+        #[tokio::test]
+        async fn reader_exits_when_notification_receiver_is_gone() {
+            let (mut transport, mut peer) = pair_transport();
+            transport.rx.close();
+            peer.write_all(&[0xAA, 0x02, 0x64, 0x00, 0x64, 0x01])
+                .unwrap();
+            // The reader marks the transport disconnected as it exits; the
+            // writer stays parked on its channel, so this can only flip if
+            // the reader left its loop instead of re-entering `read`.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if !transport.is_connected().await {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("reader kept running after its receiver was dropped");
+        }
+
+        fn peer_sees_eof(peer: &File) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let mut pfd = libc::pollfd {
+                    fd: peer.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                if unsafe { libc::poll(&mut pfd, 1, 100) } > 0
+                    && pfd.revents & (libc::POLLIN | libc::POLLHUP) != 0
+                {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn drop_shuts_down_socket_under_blocked_reader() {
+            let (transport, peer) = pair_transport();
+            // The peer stays open and silent, so the reader is blocked in
+            // `read`; dropping the transport must still shut the socket down.
+            drop(transport);
+            assert!(peer_sees_eof(&peer));
+        }
     }
 }
 
@@ -289,9 +455,14 @@ impl SppTransport {
 
 impl SppTransport {
     pub async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        // Queue the frame, then wait for the writer thread to confirm the
+        // socket write itself: queueing alone used to report success for
+        // frames the socket then rejected (broken pipe after a peer drop).
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         self.write_tx
-            .send(data.to_vec())
-            .map_err(|_| TransportError::Disconnected)
+            .send((data.to_vec(), reply_tx))
+            .map_err(|_| TransportError::Disconnected)?;
+        reply_rx.await.map_err(|_| TransportError::Disconnected)?
     }
 
     pub async fn next_notification(&mut self) -> Result<Vec<u8>, TransportError> {
