@@ -2,20 +2,26 @@ import { For, Show } from 'solid-js';
 import AudioLines from 'lucide-solid/icons/audio-lines';
 import Orbit from 'lucide-solid/icons/orbit';
 import Switch from './Switch';
-import type { BassBoost, EqPreset } from '../lib/tauri';
+import type { BassBoost, EqPresetInfo } from '../lib/tauri';
 
-const PRESETS: { id: EqPreset; name: string; bars: number[] }[] = [
-  { id: 'balanced', name: 'Balanced', bars: [50, 55, 60, 55, 50] },
-  { id: 'bass_boost', name: 'Bass Boost', bars: [100, 85, 55, 40, 35] },
-  { id: 'voice', name: 'Voice', bars: [30, 60, 100, 80, 40] },
-  { id: 'clear', name: 'Clear', bars: [35, 45, 55, 75, 100] },
+/** Decorative bar patterns, cycled across however many presets a model offers. */
+const BARS: number[][] = [
+  [50, 55, 60, 55, 50],
+  [100, 85, 55, 40, 35],
+  [30, 60, 100, 80, 40],
+  [35, 45, 55, 75, 100],
+  [60, 80, 60, 45, 70],
+  [85, 50, 65, 90, 55],
 ];
 
 interface Props {
-  preset: EqPreset;
-  /** Model-specific preset names, in PRESETS order; null keeps the generic names. */
-  labels: [string, string, string, string] | null;
-  onPreset: (p: EqPreset) => void;
+  /** Active preset ID (model-specific wire byte), an ID the model offers no
+   *  button for (e.g. custom EQ set from the phone app), or null when the
+   *  active preset is unknown (no readback yet / model without readback). */
+  preset: number | null;
+  /** Presets the connected model offers, in display order. */
+  presets: EqPresetInfo[];
+  onPreset: (id: number) => void;
   /** Bass-boost level count, or null when the model has none. */
   bassBoostLevels: number | null;
   bassBoost: BassBoost;
@@ -30,19 +36,19 @@ export default function SoundPresets(props: Props) {
     <section>
       <h2 class="section-title">Sound</h2>
       <div class="presets" role="radiogroup" aria-label="Sound preset">
-        <For each={PRESETS}>
-          {({ id, name, bars }, i) => (
+        <For each={props.presets}>
+          {(preset, i) => (
             <button
               class="card preset"
-              classList={{ active: props.preset === id }}
+              classList={{ active: props.preset === preset.id }}
               role="radio"
-              aria-checked={props.preset === id}
-              onClick={() => props.onPreset(id)}
+              aria-checked={props.preset === preset.id}
+              onClick={() => props.onPreset(preset.id)}
             >
               <div class="preset-bars">
-                <For each={bars}>{(h) => <span style={{ height: `${h}%` }} />}</For>
+                <For each={BARS[i() % BARS.length]}>{(h) => <span style={{ height: `${h}%` }} />}</For>
               </div>
-              <div class="preset-name">{props.labels?.[i()] ?? name}</div>
+              <div class="preset-name">{preset.label}</div>
             </button>
           )}
         </For>

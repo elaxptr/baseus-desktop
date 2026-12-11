@@ -1,6 +1,6 @@
 use crate::device::{send_command, DeviceCommand, DeviceSnapshot, SharedSnapshot, Side};
 use crate::settings::{self, Settings};
-use baseus_protocol::types::{AncMode, BaseusModel, EqPreset};
+use baseus_protocol::types::{AncMode, BaseusModel};
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_autostart::ManagerExt;
 #[cfg(not(target_os = "linux"))]
@@ -23,8 +23,8 @@ pub fn set_anc_mode(mode: String, level: Option<u8>, app: AppHandle) -> Result<(
 
 #[tauri::command]
 pub fn set_eq_preset(preset: u8, app: AppHandle) -> Result<(), String> {
-    let eq = EqPreset::from_byte(preset).ok_or_else(|| format!("unknown EQ preset: {preset}"))?;
-    send_command(&app, DeviceCommand::SetEqPreset(eq))
+    // The preset byte is model-specific; its encoder validates it.
+    send_command(&app, DeviceCommand::SetEqPreset(preset))
 }
 
 #[tauri::command]

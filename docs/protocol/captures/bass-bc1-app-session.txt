@@ -1,0 +1,123 @@
+# Baseus Bass BC1 — RFCOMM (SPP, DLCI 2/3) payloads from the official app, sanitised
+# Source: btsnoop_hci.log.last from an Android bugreport (app com.baseus.intelligent 2.19.0,
+# firmware 1.0.13 L/R), captured 2026-12-10. Bluetooth addresses removed (AA 12 identity frame masked).
+# Columns: seconds since capture start, direction (> app to buds, < buds to app), payload hex.
+# Actions, in order (about 5 s apart within each group):
+#   1. close and reopen the official app            (t~117; an earlier burst at t~2 is the app already open at log start)
+#   2. EQ presets, in display order: Baseus Classic, Hi-Fi Live, Jazz, Treble Boost,
+#      Acoustic, Rock Classic, then Baseus Classic again
+#      (first visit to the EQ screen reported the device unresponsive; back out, re-enter, then tap)
+#   3. bass boost: off -> on -> off
+#   4. game / low-latency: on -> off
+#   5. find earbuds: left start/stop, right start/stop
+#   6. button function: single-tap on the left bud, play/pause -> empty -> play/pause
+#   7. buds into the case, lid closed (disconnects), lid opened (no frames), buds taken out (reconnects)
+    2.122 > ba02
+    2.157 < aa0264006401
+    2.508 < aa0264006401
+    2.769 > ba3b
+    2.970 > ba3b
+    3.172 > ba01
+    3.198 < aa0264006401
+    3.245 < aa1901100d100d
+    3.281 < aa4200
+    3.285 < aa21000303
+    3.290 < aa5301
+    3.333 < aa3065
+    3.337 < aa2300
+    3.706 > ba3b
+  117.015 > ba02
+  117.166 < aa0264006401
+  117.364 < aa0264006401
+  118.625 > ba01
+  118.737 < aa0264006401
+  118.738 < aa1901100d100d
+  118.740 < aa4200
+  118.741 < aa21000303
+  118.777 < aa5301
+  118.827 > ba3b
+  118.865 < aa3065
+  118.866 < aa2300
+  128.732 > ba42
+  128.932 > ba30
+  129.137 < aa4200
+  137.665 > ba3100c800af0012000000b80b6e000c000100e015500014000100e81c5000190001001027aa002600020032001e000e000000
+  137.728 < aa3101
+  144.577 > ba3103c800af0012000000b80b6e000c000100e015500014000100e81c5000190001001027aa002600020032001e000e0000001801460007000000
+  144.658 < aa3101
+  151.454 > ba3107c800af0012000000b80b6e000c000100e015500014000100e81c5000190001001027aa002600020032001e000e000000f401aa000a000100
+  151.511 < aa3101
+  158.586 > ba3109c800af0012000000b80b6e000c000100e015500014000100e81c5000190001001027aa002600020032001e000e000000a00fa0000a000100
+  158.659 < aa3101
+  166.089 > ba310ac800af0012000000b80b6e000c000100e015500014000100e81c5000190001001027aa002600020032001e000e000000180141000c000000401f460007000200
+  166.130 < aa3101
+  172.971 > ba310bc800af0012000000b80b6e000c000100e015500014000100e81c5000190001001027aa002600020032001e000e0000005e0196000a000100
+  173.028 < aa3101
+  181.795 > ba3100c800af0012000000b80b6e000c000100e015500014000100e81c5000190001001027aa002600020032001e000e000000
+  181.862 < aa3101
+  189.997 > ba42
+  190.012 < aa4200
+  190.021 > ba30
+  190.082 < aa3000
+  193.469 > ba5400
+  193.487 < aa5401
+  200.491 > ba5401
+  200.556 < aa5401
+  208.054 > ba5400
+  208.076 < aa5401
+  221.017 > ba2401
+  221.386 < aa2401
+  231.904 > ba2400
+  233.013 < aa2401
+  240.286 > ba02
+  240.304 < aa0264006401
+  240.471 > ba3b
+  250.415 > ba100001
+  250.583 < aa1001
+  253.776 > ba100000
+  253.805 < aa1001
+  256.165 > ba100101
+  256.183 < aa1001
+  259.610 > ba100100
+  259.680 < aa1001
+  271.731 > ba2103
+  271.933 > ba2100
+  272.133 > ba2102
+  272.180 < aa21030101
+  272.185 > ba2101
+  272.227 < aa21000303
+  272.256 < aa21020c0b
+  272.306 < aa21010202
+  275.883 > ba220300ff
+  275.901 < aa2201
+  285.511 > ba220301ff
+  285.679 < aa2201
+  310.696 > ba19
+  310.898 > ba36
+  311.098 > ba44
+  311.295 < aa1901100d100d
+  311.295 < aa3601
+  313.664 > ba6a
+  320.310 > ba6a
+  322.783 > ba6a
+  333.610 < aa12xxxxxxxxxxxx00000000000000
+  333.612 < aa0264000001
+  333.615 < aa0264000001
+  333.650 > ba3b
+  333.854 > ba3b
+  335.831 < aa0264000001
+  335.857 > ba3b
+  363.474 > ba02
+  363.478 < aa0264006401
+  363.489 > ba3b
+  363.691 > ba01
+  363.728 < aa0264006401
+  363.777 < aa1901100d100d
+  363.824 < aa4200
+  363.874 < aa21000303
+  363.895 > ba3b
+  363.923 < aa5300
+  363.926 < aa3000
+  363.971 < aa2300
+  363.980 < aa0264006401
+  364.096 > ba3b

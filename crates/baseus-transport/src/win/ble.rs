@@ -9,10 +9,17 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt;
 use uuid::Uuid;
 
-use crate::{DeviceMatch, TransportError};
+use crate::{spp::SppTransport, DeviceMatch, DeviceTransport, TransportError, TransportKind};
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 const SCAN_POLL: Duration = Duration::from_millis(500);
+/// How long to re-read a peripheral's properties looking for its advertised
+/// name when only the shared control service has matched so far. Several
+/// models share that service, and the name (in the scan response) can lag the
+/// advertisement proper, so a service-only match made before the name lands
+/// can claim the wrong model for the whole session.
+const NAME_RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
+const NAME_RESOLVE_POLL: Duration = Duration::from_millis(250);
 
 /// Devices found to lack the control service, kept for the life of the process so later
 /// attempts don't connect them again (each try pages the earbuds' classic audio device).
@@ -27,7 +34,7 @@ pub struct GattTransport {
 
 impl GattTransport {
     /// Connect to a single known device.
-    pub async fn connect(device: DeviceMatch<'_>) -> Result<Self, TransportError> {
+    pub async fn connect(device: DeviceMatch<'_>) -> Result<DeviceTransport, TransportError> {
         Self::connect_any(std::slice::from_ref(&device))
             .await
             .map(|(t, _)| t)
@@ -35,7 +42,9 @@ impl GattTransport {
 
     /// Scan for any of the provided devices and connect to the first one found.
     /// Returns the transport and the index of the matched entry.
-    pub async fn connect_any(devices: &[DeviceMatch<'_>]) -> Result<(Self, usize), TransportError> {
+    pub async fn connect_any(
+        devices: &[DeviceMatch<'_>],
+    ) -> Result<(DeviceTransport, usize), TransportError> {
         let adapter = get_adapter().await?;
         // Names of non-matching devices seen along the way, reported on failure.
         let mut nearby = BTreeSet::new();
@@ -44,17 +53,37 @@ impl GattTransport {
 
         // Check cached/bonded peripherals first — the device may already be known to the
         // adapter and not actively advertising, so a fresh scan would time out.
+        // A candidate that matches by service but fails to connect is not
+        // fatal yet: another candidate of the same pass may still reach the
+        // same hardware (the Bass BC1's SPP fallback after its BLE peripheral
+        // fails to open). Once the whole pass has failed, end the attempt with
+        // that error so the caller retries promptly: the address is in
+        // `rejected`, so scanning on would just wait out SCAN_TIMEOUT.
+        let mut last_error: Option<TransportError> = None;
         tracing::info!("checking cached peripherals for any known Baseus device…");
-        let cached = find_matches(&adapter, devices, &mut nearby, &rejected)
-            .await
-            .unwrap_or_default();
+        // No name wait on the cached pass: no scan is running yet, so a name
+        // that hasn't arrived won't arrive by re-reading — defer unnamed
+        // service-only matches to the scan pass below, where the name wait
+        // applies, rather than finalizing the (possibly wrong) entry here.
+        let cached = find_matches(
+            &adapter,
+            devices,
+            &mut nearby,
+            &rejected,
+            UnnamedServiceMatch::Defer,
+        )
+        .await
+        .unwrap_or_default();
         for (p, idx, by_service) in cached {
             tracing::info!("found {} in adapter cache", devices[idx].name);
-            if let Some(transport) =
-                try_candidate(p, devices[idx], by_service, &mut rejected).await?
-            {
-                return Ok((transport, idx));
+            match try_candidate(p, devices[idx], by_service, &mut rejected).await {
+                Ok(Some(transport)) => return Ok((transport, idx)),
+                Ok(None) => {}
+                Err(e) => last_error = Some(e),
             }
+        }
+        if let Some(e) = last_error.take() {
+            return Err(e);
         }
 
         // Scan unfiltered. A ScanFilter with service UUIDs becomes a BlueZ discovery
@@ -70,17 +99,26 @@ impl GattTransport {
 
         let found = tokio::time::timeout(SCAN_TIMEOUT, async {
             loop {
-                let candidates = find_matches(&adapter, devices, &mut nearby, &rejected)
-                    .await
-                    .map_err(|e| TransportError::ConnectionFailed(e.to_string()))?;
+                let candidates = find_matches(
+                    &adapter,
+                    devices,
+                    &mut nearby,
+                    &rejected,
+                    UnnamedServiceMatch::WaitForName,
+                )
+                .await
+                .map_err(|e| TransportError::ConnectionFailed(e.to_string()))?;
                 for (p, idx, by_service) in candidates {
                     adapter.stop_scan().await.ok();
-                    if let Some(transport) =
-                        try_candidate(p, devices[idx], by_service, &mut rejected).await?
-                    {
-                        return Ok((transport, idx));
+                    match try_candidate(p, devices[idx], by_service, &mut rejected).await {
+                        Ok(Some(transport)) => return Ok((transport, idx)),
+                        Ok(None) => {}
+                        Err(e) => last_error = Some(e),
                     }
                     adapter.start_scan(ScanFilter::default()).await.ok();
+                }
+                if let Some(e) = last_error.take() {
+                    return Err(e);
                 }
                 tokio::time::sleep(SCAN_POLL).await;
             }
@@ -88,9 +126,16 @@ impl GattTransport {
         .await;
         adapter.stop_scan().await.ok();
 
-        found.map_err(|_| TransportError::DeviceNotFound {
-            nearby: nearby.into_iter().collect(),
-        })?
+        match found {
+            Ok(result) => result,
+            // The window can lapse mid-pass (SPP paging is slow): surface the
+            // candidate failure if there was one, else that nothing matched.
+            Err(_) => Err(
+                last_error.unwrap_or_else(|| TransportError::DeviceNotFound {
+                    nearby: nearby.into_iter().collect(),
+                }),
+            ),
+        }
     }
 
     pub async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
@@ -230,15 +275,51 @@ async fn connect_with_uuids(
 /// one under the same name. It has no control service, or can't be paged at all when out
 /// of range, so any failure of a name-only match skips it instead of ending the search.
 /// Skipped devices are remembered in `rejected`, and left as they are: they carry the audio.
+///
+/// A by-service GATT failure is the one `Err` case: the caller records it and
+/// keeps trying the pass's remaining candidates (e.g. the BC1's SPP fallback entry
+/// after its LE peripheral fails to open) instead of aborting the search on
+/// the first failure; the error surfaces only when nothing connects. The
+/// address joins `rejected` for this attempt only — the next `connect_any`
+/// call retries it, nothing is permanently blacklisted by a failed open.
 async fn try_candidate(
     peripheral: Peripheral,
     device: DeviceMatch<'_>,
     by_service: bool,
     rejected: &mut BTreeSet<BDAddr>,
-) -> Result<Option<GattTransport>, TransportError> {
+) -> Result<Option<DeviceTransport>, TransportError> {
     let address = peripheral.address();
+    // SPP models (Bass BC1) have no GATT control service to discover: the
+    // peripheral btleplug found by name/service is the classic device, and
+    // the control channel is an RFCOMM socket to its address. A failed page
+    // just means "not the reachable control device" — skip it like a
+    // name-only GATT miss instead of aborting the whole search.
+    if device.kind == TransportKind::Spp {
+        // The connect pages the device with blocking socket calls (up to
+        // ~20 s), so keep it off the async executor: on `spawn_blocking` the
+        // scan timeout and every other task stay responsive while it runs.
+        // (The blocking task itself can't be cancelled when the scan window
+        // lapses; it ends on its own bounded wait and is simply dropped.)
+        let bdaddr = address.into_inner();
+        let joined = tokio::task::spawn_blocking(move || SppTransport::connect(bdaddr)).await;
+        return match joined {
+            Ok(Ok(transport)) => Ok(Some(DeviceTransport::Spp(transport))),
+            Ok(Err(e)) => {
+                tracing::info!("{address} is not reachable over SPP ({e}), trying the next match");
+                rejected.insert(address);
+                Ok(None)
+            }
+            Err(e) => {
+                tracing::info!(
+                    "SPP connect task for {address} failed ({e}), trying the next match"
+                );
+                rejected.insert(address);
+                Ok(None)
+            }
+        };
+    }
     match connect_with_uuids(peripheral, device).await {
-        Ok(transport) => Ok(Some(transport)),
+        Ok(transport) => Ok(Some(DeviceTransport::Ble(transport))),
         Err(e) if !by_service || matches!(e, TransportError::ServiceNotFound) => {
             tracing::info!("{address} is not the control device ({e}), trying the next match");
             if matches!(e, TransportError::ServiceNotFound) {
@@ -249,18 +330,44 @@ async fn try_candidate(
             rejected.insert(address);
             Ok(None)
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            tracing::info!(
+                "{address} matched by service but failed to open ({e}), trying the next match"
+            );
+            rejected.insert(address);
+            Err(e)
+        }
     }
 }
 
 /// Cached peripherals matching any entry, with the entry's index and whether the service
 /// UUID matched: those advertising the control service first, then name-only matches. Names of the peripherals that did not
 /// match are added to `nearby`.
+///
+/// What to do with a peripheral that matched the shared control service
+/// while its advertised name hasn't arrived yet: the service covers several
+/// models, and the name that tells them apart (e.g. the BC1's LE peripheral)
+/// travels in the scan response, which can land after the advertisement
+/// proper. Finalizing the service-only entry before it arrives would claim a
+/// newly discovered BC1 as the first BP1 entry for the whole session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnnamedServiceMatch {
+    /// Re-read the peripheral's properties for a bounded while waiting for
+    /// the name, then accept the service-only match if none shows up.
+    WaitForName,
+    /// Skip the peripheral this pass (pre-scan cached pass), leaving it to a
+    /// later pass where the name wait applies.
+    Defer,
+}
+
+/// `unnamed_service` decides how service-only matches without an advertised
+/// name are treated; see [`UnnamedServiceMatch`].
 async fn find_matches(
     adapter: &Adapter,
     devices: &[DeviceMatch<'_>],
     nearby: &mut BTreeSet<String>,
     rejected: &BTreeSet<BDAddr>,
+    unnamed_service: UnnamedServiceMatch,
 ) -> btleplug::Result<Vec<(Peripheral, usize, bool)>> {
     let mut by_service = Vec::new();
     let mut by_name = Vec::new();
@@ -268,7 +375,7 @@ async fn find_matches(
         if rejected.contains(&p.address()) {
             continue;
         }
-        let Ok(Some(props)) = p.properties().await else {
+        let Ok(Some(mut props)) = p.properties().await else {
             continue;
         };
         tracing::debug!(
@@ -277,7 +384,42 @@ async fn find_matches(
             props.local_name,
             props.services
         );
-        match match_index(devices, &props) {
+        let mut matched = match_index(devices, &props);
+        let name_missing = props
+            .local_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .is_none();
+        if name_missing && matched.is_some_and(|(_, by_service)| by_service) {
+            if unnamed_service == UnnamedServiceMatch::Defer {
+                continue;
+            }
+            let deadline = tokio::time::Instant::now() + NAME_RESOLVE_TIMEOUT;
+            while tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(NAME_RESOLVE_POLL).await;
+                let Ok(Some(fresh)) = p.properties().await else {
+                    continue;
+                };
+                let name_arrived = fresh
+                    .local_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .is_some();
+                if name_arrived {
+                    tracing::debug!(
+                        "peripheral {} name arrived during resolve wait: {:?}",
+                        p.address(),
+                        fresh.local_name
+                    );
+                    props = fresh;
+                    matched = match_index(devices, &props);
+                    break;
+                }
+            }
+        }
+        match matched {
             Some((idx, true)) => by_service.push((p, idx, true)),
             Some((idx, false)) => by_name.push((p, idx, false)),
             None => {
@@ -300,14 +442,134 @@ async fn find_matches(
 /// BlueZ surfaces only intermittently, so it is a fallback rather than the key.
 /// Returns the entry's index and whether the service UUID (rather than the name) matched.
 fn match_index(devices: &[DeviceMatch<'_>], props: &PeripheralProperties) -> Option<(usize, bool)> {
-    if let Some(idx) = devices.iter().position(|d| {
-        Uuid::parse_str(d.service_uuid).is_ok_and(|want| props.services.contains(&want))
-    }) {
+    let local = props.local_name.as_deref().map(str::trim);
+    let by_service = |d: &DeviceMatch<'_>| {
+        d.kind == TransportKind::Ble
+            && Uuid::parse_str(d.service_uuid).is_ok_and(|want| props.services.contains(&want))
+    };
+    // 1. Exact service + name. Several models share the BP1 GATT service, so
+    //    when the advertised name is present it must win over an earlier
+    //    same-service entry (e.g. the BC1's LE peripheral, named "Bass BC1",
+    //    must not be claimed by the BP1 Pro entries).
+    if let Some(local) = local {
+        if let Some(idx) = devices
+            .iter()
+            .position(|d| by_service(d) && d.name.eq_ignore_ascii_case(local))
+        {
+            return Some((idx, true));
+        }
+    }
+    // 2. Service only (BLE). SPP entries must not match this way: the Serial
+    //    Port profile UUID is generic to every classic headset, so it would
+    //    match unrelated earbuds — SPP models are matched by name only.
+    if let Some(idx) = devices.iter().position(by_service) {
         return Some((idx, true));
     }
-    let local = props.local_name.as_deref()?.trim();
+    // 3. Name only, any transport.
+    let local = local?;
     devices
         .iter()
         .position(|d| d.name.eq_ignore_ascii_case(local))
         .map(|idx| (idx, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const SERVICE: &str = "53527aa4-29f7-ae11-4e74-997334782568";
+    const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
+
+    /// Mirrors the registry `device.rs` builds: BP1 Pro entries first, then
+    /// the BC1's BLE entry, then its SPP fallback.
+    fn devices() -> Vec<DeviceMatch<'static>> {
+        vec![
+            DeviceMatch {
+                name: "Bass BP1 Pro",
+                service_uuid: SERVICE,
+                notify_uuid: "",
+                write_uuid: "",
+                kind: TransportKind::Ble,
+            },
+            DeviceMatch {
+                name: "Bass BC1",
+                service_uuid: SERVICE,
+                notify_uuid: "",
+                write_uuid: "",
+                kind: TransportKind::Ble,
+            },
+            DeviceMatch {
+                name: "Baseus Bass BC1",
+                service_uuid: SERIAL_PORT,
+                notify_uuid: "",
+                write_uuid: "",
+                kind: TransportKind::Spp,
+            },
+        ]
+    }
+
+    fn props(name: Option<&str>, services: &[&str]) -> PeripheralProperties {
+        PeripheralProperties {
+            address: BDAddr::default(),
+            address_type: None,
+            local_name: name.map(str::to_string),
+            tx_power_level: None,
+            rssi: None,
+            manufacturer_data: HashMap::new(),
+            service_data: HashMap::new(),
+            services: services
+                .iter()
+                .map(|s| Uuid::parse_str(s).unwrap())
+                .collect(),
+            class: None,
+        }
+    }
+
+    #[test]
+    fn bc1_name_and_shared_service_beats_earlier_bp1_entry() {
+        // The BC1's LE peripheral carries the BP1 family's service: with its
+        // name present it must resolve to the BC1 entry, not the first
+        // same-service BP1 Pro entry.
+        let devices = devices();
+        assert_eq!(
+            match_index(&devices, &props(Some("Bass BC1"), &[SERVICE])),
+            Some((1, true))
+        );
+    }
+
+    #[test]
+    fn service_only_without_name_falls_back_to_first_service_entry() {
+        let devices = devices();
+        assert_eq!(
+            match_index(&devices, &props(None, &[SERVICE])),
+            Some((0, true))
+        );
+    }
+
+    #[test]
+    fn spp_entry_matches_by_classic_name_only() {
+        // The Serial Port UUID is generic, so the SPP entry must not claim a
+        // peripheral by service — only by its classic name.
+        let devices = devices();
+        assert_eq!(
+            match_index(&devices, &props(Some("baseus bass bc1"), &[SERIAL_PORT])),
+            Some((2, false))
+        );
+        assert_eq!(
+            match_index(&devices, &props(Some("Baseus Bass BC1"), &[])),
+            Some((2, false))
+        );
+    }
+
+    #[test]
+    fn unrelated_peripheral_does_not_match() {
+        let devices = devices();
+        assert_eq!(
+            match_index(&devices, &props(Some("Other Buds"), &[SERVICE])),
+            Some((0, true))
+        );
+        assert_eq!(match_index(&devices, &props(Some("Other Buds"), &[])), None);
+        assert_eq!(match_index(&devices, &props(None, &[])), None);
+    }
 }

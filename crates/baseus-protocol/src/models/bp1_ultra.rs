@@ -9,7 +9,7 @@
 use crate::{
     framing::crc::{self, Kind},
     models::DecodeError,
-    types::{AncMode, BassBoost, BatteryState, CaseState, DeviceEvent, EqPreset, FirmwareVersion},
+    types::{AncMode, BassBoost, BatteryState, CaseState, DeviceEvent, FirmwareVersion},
     Frame,
 };
 
@@ -100,14 +100,9 @@ const EQ_CLEAR_TREBLE: [u8; 65] = [
     0x00,
 ];
 
-/// Preset index → desktop preset. The device reports the active index via `30 IDX`;
-/// indexes outside the four mapped here belong to presets only the phone app offers.
-const EQ_MAP: [(u8, EqPreset); 4] = [
-    (0x00, EqPreset::Balanced),
-    (0x01, EqPreset::BassBoost),
-    (0x10, EqPreset::Voice),
-    (0x09, EqPreset::Clear),
-];
+// Preset indexes the desktop app offers. The device reports the active index
+// via `30 IDX`; indexes outside this set (e.g. `0x65` custom EQ, or the other
+// phone-only presets) are reported raw and show as "no preset selected".
 
 impl Bp1Ultra {
     /// Decode a validated frame (opcode + payload) from the BP1 Ultra.
@@ -157,15 +152,18 @@ impl Bp1Ultra {
         crc::encode(Kind::Read, opcode, &[])
     }
 
-    /// Encode an EQ preset change (the full curve, as the official app does).
-    pub fn encode_eq(preset: EqPreset) -> Vec<u8> {
-        let curve: &[u8] = match preset {
-            EqPreset::Balanced => &EQ_BASEUS_CLASSIC,
-            EqPreset::BassBoost => &EQ_POWERFUL_BASS,
-            EqPreset::Voice => &EQ_PODCAST,
-            EqPreset::Clear => &EQ_CLEAR_TREBLE,
+    /// Encode an EQ preset change (the full curve, as the official app does)
+    /// for one of the preset indexes the desktop app offers (`eq_presets()`).
+    /// Returns `None` for indexes with no captured curve.
+    pub fn encode_eq(preset_id: u8) -> Option<Vec<u8>> {
+        let curve: &[u8] = match preset_id {
+            0x00 => &EQ_BASEUS_CLASSIC,
+            0x01 => &EQ_POWERFUL_BASS,
+            0x10 => &EQ_PODCAST,
+            0x09 => &EQ_CLEAR_TREBLE,
+            _ => return None,
         };
-        crc::encode(Kind::Write, op::EQ_SET, curve)
+        Some(crc::encode(Kind::Write, op::EQ_SET, curve))
     }
 
     /// Encode a low-latency ("game") mode change.
@@ -276,14 +274,7 @@ impl Bp1Ultra {
 
     fn decode_eq_state(payload: &[u8]) -> Result<DeviceEvent, DecodeError> {
         let idx = Self::require(op::EQ_STATE, payload, 1)?[0];
-        EQ_MAP
-            .iter()
-            .find(|(i, _)| *i == idx)
-            .map(|&(_, preset)| DeviceEvent::EqPresetUpdate(preset))
-            .ok_or(DecodeError::UnknownValue {
-                opcode: op::EQ_STATE,
-                value: idx,
-            })
+        Ok(DeviceEvent::EqPresetUpdate(idx))
     }
 }
 
@@ -430,25 +421,23 @@ mod tests {
         // 30 00 — Baseus Classic.
         assert_eq!(
             decode(&[0x78, 0x9C, 0x00, 0x0B, 0x02, 0x01, 0x02, 0x30, 0x00, 0x4C, 0xCD]).unwrap(),
-            DeviceEvent::EqPresetUpdate(EqPreset::Balanced)
+            DeviceEvent::EqPresetUpdate(0x00)
         );
         // 30 01 — Powerful Bass.
         assert_eq!(
             decode(&[0x78, 0x9C, 0x00, 0x0B, 0x02, 0x01, 0x02, 0x30, 0x01, 0x8C, 0x0C]).unwrap(),
-            DeviceEvent::EqPresetUpdate(EqPreset::BassBoost)
+            DeviceEvent::EqPresetUpdate(0x01)
         );
     }
 
     #[test]
-    fn eq_state_from_phone_only_preset_is_not_an_event() {
-        // 30 65 — custom EQ set from the phone app; no desktop preset matches it.
-        assert!(matches!(
-            decode(&[0x78, 0x9C, 0x00, 0x0B, 0x02, 0x01, 0x02, 0x30, 0x65, 0x67, 0x0D]),
-            Err(DecodeError::UnknownValue {
-                opcode: op::EQ_STATE,
-                value: 0x65
-            })
-        ));
+    fn eq_state_reports_phone_only_preset_raw() {
+        // 30 65 — custom EQ set from the phone app. Reported raw; the desktop
+        // preset list has no match, so the UI shows nothing selected.
+        assert_eq!(
+            decode(&[0x78, 0x9C, 0x00, 0x0B, 0x02, 0x01, 0x02, 0x30, 0x65, 0x67, 0x0D]).unwrap(),
+            DeviceEvent::EqPresetUpdate(0x65)
+        );
     }
 
     #[test]
@@ -503,20 +492,21 @@ mod tests {
     fn eq_commands_match_official_app_byte_for_byte() {
         // CRC trailers of the official app's writes: Classic EE 3E, Powerful Bass B0 BC,
         // Podcast 5D 1D, Clear Treble B0 3E. Matching them proves the curves are exact.
-        for (preset, idx, crc) in [
-            (EqPreset::Balanced, 0x00, [0xEE, 0x3E]),
-            (EqPreset::BassBoost, 0x01, [0xB0, 0xBC]),
-            (EqPreset::Voice, 0x10, [0x5D, 0x1D]),
-            (EqPreset::Clear, 0x09, [0xB0, 0x3E]),
+        for (idx, crc) in [
+            (0x00, [0xEE, 0x3E]),
+            (0x01, [0xB0, 0xBC]),
+            (0x10, [0x5D, 0x1D]),
+            (0x09, [0xB0, 0x3E]),
         ] {
-            let bytes = Bp1Ultra::encode_eq(preset);
+            let bytes = Bp1Ultra::encode_eq(idx).unwrap();
             assert_eq!(bytes.len(), 0x4B);
             assert_eq!(
                 &bytes[..9],
                 &[0x78, 0x9C, 0x00, 0x4B, 0x02, 0x03, 0x42, 0x31, idx]
             );
-            assert_eq!(&bytes[bytes.len() - 2..], &crc, "{preset:?}");
+            assert_eq!(&bytes[bytes.len() - 2..], &crc, "preset {idx:#04x}");
         }
+        assert_eq!(Bp1Ultra::encode_eq(0x65), None);
     }
 
     #[test]

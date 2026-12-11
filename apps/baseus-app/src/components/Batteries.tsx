@@ -6,13 +6,16 @@ interface Props {
   battery: BatteryState | null;
   case: CaseState | null;
   wear: WearState | null;
+  /** False for models that never report case battery (Bass BC1): the case
+   *  card is hidden instead of showing a permanent unknown. */
+  showCase: boolean;
 }
 
 const LOW = 20;
 
 export default function Batteries(props: Props) {
   return (
-    <div class="batteries">
+    <div class="batteries" style={{ 'grid-template-columns': props.showCase ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)' }}>
       <Battery
         label="Left"
         pct={props.battery?.left_pct ?? 0}
@@ -25,7 +28,9 @@ export default function Batteries(props: Props) {
         charging={props.battery?.right_charging ?? false}
         inEar={props.wear ? props.wear.right_in_ear : null}
       />
-      <Battery label="Case" pct={props.case?.case_pct ?? 0} charging={props.case?.case_charging ?? false} inEar={null} />
+      <Show when={props.showCase}>
+        <Battery label="Case" pct={props.case?.case_pct ?? 0} charging={props.case?.case_charging ?? false} inEar={null} />
+      </Show>
     </div>
   );
 }

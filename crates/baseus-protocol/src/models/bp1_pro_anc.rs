@@ -1,6 +1,6 @@
 use crate::{
     models::DecodeError,
-    types::{AncMode, BatteryState, CaseState, DeviceEvent, EqPreset},
+    types::{AncMode, BatteryState, CaseState, DeviceEvent},
     Frame,
 };
 
@@ -54,8 +54,7 @@ impl Bp1ProAnc {
 
     fn decode_eq_preset(payload: &[u8]) -> Result<DeviceEvent, DecodeError> {
         let byte = *payload.first().unwrap_or(&0);
-        let preset = EqPreset::from_byte(byte).unwrap_or(EqPreset::Balanced);
-        Ok(DeviceEvent::EqPresetUpdate(preset))
+        Ok(DeviceEvent::EqPresetUpdate(byte))
     }
 
     fn decode_battery(payload: &[u8]) -> Result<DeviceEvent, DecodeError> {
@@ -193,42 +192,43 @@ mod tests {
     fn eq_set_ack_balanced_decodes() {
         // AA 43 00 — device ack after BA 43 00 (set Balanced)
         let ev = decode(&[0xAA, 0x43, 0x00]).unwrap();
-        assert_eq!(ev, DeviceEvent::EqPresetUpdate(EqPreset::Balanced));
+        assert_eq!(ev, DeviceEvent::EqPresetUpdate(0x00));
     }
 
     #[test]
     fn eq_set_ack_bass_boost_decodes() {
         // AA 43 01 — device ack after BA 43 01 (set BassBoost)
         let ev = decode(&[0xAA, 0x43, 0x01]).unwrap();
-        assert_eq!(ev, DeviceEvent::EqPresetUpdate(EqPreset::BassBoost));
+        assert_eq!(ev, DeviceEvent::EqPresetUpdate(0x01));
     }
 
     #[test]
     fn eq_set_ack_voice_decodes() {
         // AA 43 02 — device ack after BA 43 02 (set Voice)
         let ev = decode(&[0xAA, 0x43, 0x02]).unwrap();
-        assert_eq!(ev, DeviceEvent::EqPresetUpdate(EqPreset::Voice));
+        assert_eq!(ev, DeviceEvent::EqPresetUpdate(0x02));
     }
 
     #[test]
     fn eq_set_ack_clear_decodes() {
         // AA 43 03 — device ack after BA 43 03 (set Clear; value extrapolated)
         let ev = decode(&[0xAA, 0x43, 0x03]).unwrap();
-        assert_eq!(ev, DeviceEvent::EqPresetUpdate(EqPreset::Clear));
+        assert_eq!(ev, DeviceEvent::EqPresetUpdate(0x03));
     }
 
     #[test]
     fn eq_query_response_decodes() {
         // AA 42 01 — query response (opcode 0x42) returning current preset BassBoost
         let ev = decode(&[0xAA, 0x42, 0x01]).unwrap();
-        assert_eq!(ev, DeviceEvent::EqPresetUpdate(EqPreset::BassBoost));
+        assert_eq!(ev, DeviceEvent::EqPresetUpdate(0x01));
     }
 
     #[test]
-    fn eq_unknown_preset_falls_back_to_balanced() {
-        // AA 43 FF — unknown preset byte falls back to Balanced rather than erroring
+    fn eq_unknown_preset_byte_is_reported_raw() {
+        // AA 43 FF — unknown preset byte is reported as-is (the UI shows no
+        // preset selected) rather than being remapped to a known one.
         let ev = decode(&[0xAA, 0x43, 0xFF]).unwrap();
-        assert_eq!(ev, DeviceEvent::EqPresetUpdate(EqPreset::Balanced));
+        assert_eq!(ev, DeviceEvent::EqPresetUpdate(0xFF));
     }
 
     #[test]

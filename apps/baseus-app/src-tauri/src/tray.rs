@@ -90,13 +90,29 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
 /// Switch noise control from the tray at the strength last used this connection.
 fn set_mode(app: &AppHandle, mode: AncMode) {
-    // Discrete-level models (BP1 Ultra) fall back to their top step.
-    let level = app
-        .state::<SharedSnapshot>()
-        .lock()
-        .ok()
-        .and_then(|s| s.anc_level.or(s.model.as_ref()?.anc_levels))
-        .unwrap_or(DEFAULT_LEVEL_BYTE);
+    // Read what's needed, then drop the lock before queueing the command
+    // below (`send_command` locks the same snapshot).
+    let (level, supported) = {
+        let state = app.state::<SharedSnapshot>();
+        let values = match state.lock() {
+            Ok(s) => (
+                // Discrete-level models (BP1 Ultra) fall back to their top step.
+                s.anc_level
+                    .or(s.model.as_ref().and_then(|m| m.anc_levels))
+                    .unwrap_or(DEFAULT_LEVEL_BYTE),
+                // Models without noise control (Bass BC1) publish no modes.
+                s.model.as_ref().map_or(&[][..], |m| m.anc_modes),
+            ),
+            Err(_) => (DEFAULT_LEVEL_BYTE, &[][..]),
+        };
+        values
+    };
+    if !supported.contains(&mode) {
+        // Refuse rather than queue a command the device branch will reject.
+        tracing::warn!("tray mode change refused: {mode:?} not supported by this model");
+        refresh(app);
+        return;
+    }
     if let Err(e) = send_command(app, DeviceCommand::SetAncMode(mode, level)) {
         tracing::warn!("tray mode change failed: {e}");
     }
@@ -109,7 +125,7 @@ pub fn refresh(app: &AppHandle) {
     let Some(menu) = app.try_state::<TrayMenu>() else {
         return;
     };
-    let (summary, connected, mode) = match app.state::<SharedSnapshot>().lock() {
+    let (summary, connected, mode, supported) = match app.state::<SharedSnapshot>().lock() {
         Ok(s) if s.state == "connected" => {
             let mut mode = None;
             let mut parts = vec![s.model.as_ref().map_or("Connected", |m| m.name).to_string()];
@@ -123,14 +139,17 @@ pub fn refresh(app: &AppHandle) {
                     _ => {}
                 }
             }
-            (parts.join(" · "), true, mode)
+            // Empty for models without noise control (Bass BC1): their tray
+            // actions stay disabled instead of queueing rejected commands.
+            let supported = s.model.as_ref().map_or(&[][..], |m| m.anc_modes);
+            (parts.join(" · "), true, mode, supported)
         }
-        _ => ("Not connected".to_string(), false, None),
+        _ => ("Not connected".to_string(), false, None, &[][..]),
     };
 
     let _ = menu.status.set_text(&summary);
     for (item_mode, item) in &menu.modes {
-        let _ = item.set_enabled(connected);
+        let _ = item.set_enabled(connected && supported.contains(item_mode));
         let _ = item.set_checked(mode == Some(*item_mode));
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {

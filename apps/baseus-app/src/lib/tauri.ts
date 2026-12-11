@@ -31,7 +31,11 @@ export interface FirmwareVersion {
   right: string;
 }
 
-export type EqPreset = 'balanced' | 'bass_boost' | 'voice' | 'clear';
+/** One EQ preset the connected model offers: wire ID plus official-app label. */
+export interface EqPresetInfo {
+  id: number;
+  label: string;
+}
 
 export interface ModelInfo {
   name: string;
@@ -39,13 +43,17 @@ export interface ModelInfo {
   anc_levels: number | null;
   /** Noise-control modes that take a strength value. */
   strength_modes: AncMode[];
+  /** All noise-control modes the model supports; empty hides the section. */
+  anc_modes: AncMode[];
+  /** Whether the model reports case battery; false hides the case card. */
+  case_battery: boolean;
   find_earbud: boolean;
   spatial_audio: boolean;
   wind_reduction: boolean;
   /** Bass-boost level count, or null when the model has no bass boost. */
   bass_boost_levels: number | null;
-  /** Device-side names for the Balanced / Bass Boost / Voice / Clear presets. */
-  eq_labels: [string, string, string, string] | null;
+  /** EQ presets the model offers, in display order. */
+  eq_presets: EqPresetInfo[];
   /** Whether eq_preset_update events reflect the device's real preset. */
   eq_state: boolean;
 }
@@ -61,7 +69,7 @@ export type DeviceEvent =
   | { type: 'bass_boost_update'; data: BassBoost }
   | { type: 'firmware_update'; data: FirmwareVersion }
   | { type: 'wear_update'; data: WearState }
-  | { type: 'eq_preset_update'; data: EqPreset }
+  | { type: 'eq_preset_update'; data: number }
   | { type: 'connected' }
   | { type: 'disconnected' };
 
@@ -145,9 +153,8 @@ export function setSettings(settings: Settings): Promise<void> {
   return invoke('set_settings', { settings });
 }
 
-export function setEqPreset(preset: EqPreset): Promise<void> {
-  const map: Record<EqPreset, number> = { balanced: 0, bass_boost: 1, voice: 2, clear: 3 };
-  return invoke('set_eq_preset', { preset: map[preset] });
+export function setEqPreset(preset: number): Promise<void> {
+  return invoke('set_eq_preset', { preset });
 }
 
 export function getSupportedAncModes(modelName: string): Promise<AncMode[]> {

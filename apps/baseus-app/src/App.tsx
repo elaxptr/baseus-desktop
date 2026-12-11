@@ -27,7 +27,6 @@ import {
   type CommandError,
   type ConnectionIssue,
   type DeviceEvent,
-  type EqPreset,
   type FirmwareVersion,
   type ModelInfo,
   type WearState,
@@ -63,7 +62,10 @@ export default function App() {
   const [battery, setBattery] = createSignal<BatteryState | null>(null);
   const [caseState, setCaseState] = createSignal<CaseState | null>(null);
   const [wear, setWear] = createSignal<WearState | null>(null);
-  const [eqPreset, setEqPresetSignal] = createSignal<EqPreset>('balanced');
+  // Unknown until the device reports its preset (`eq_preset_update`): models
+  // without EQ readback (BP1 Pro) never report one, so defaulting to an offered
+  // preset would highlight it as active and swallow the first click on it.
+  const [eqPreset, setEqPresetSignal] = createSignal<number | null>(null);
   const [updateVersion, setUpdateVersion] = createSignal<string | null>(null);
   const [issue, setIssue] = createSignal<ConnectionIssue | null>(null);
   const [spatialAudio, setSpatialAudioSignal] = createSignal(false);
@@ -79,7 +81,7 @@ export default function App() {
     reverts[kind]?.();
     showError(e);
   };
-  const supportedAncModes = createMemo<AncMode[]>(() => BP1_ANC_MODES);
+  const supportedAncModes = createMemo<AncMode[]>(() => modelInfo()?.anc_modes ?? BP1_ANC_MODES);
   const strengthModes = createMemo<AncMode[]>(() => modelInfo()?.strength_modes ?? DEFAULT_STRENGTH_MODES);
   const levelMax = createMemo(() => modelInfo()?.anc_levels ?? CONTINUOUS_LEVEL_MAX);
 
@@ -145,6 +147,10 @@ export default function App() {
       setWear(null);
       setFirmware(null);
       setAncModeSignal('off');
+      // Back to unknown: the previous connection's preset says nothing about
+      // this device's. Devices with readback report theirs right after
+      // connecting (see the `eq_preset_update` guard above).
+      setEqPresetSignal(null);
       setAncLevel((v) => Math.min(v, info.anc_levels ?? CONTINUOUS_LEVEL_MAX));
     };
 
@@ -209,7 +215,7 @@ export default function App() {
     await setBassBoost(next.enabled, next.level).catch(failed('bass'));
   }
 
-  async function handleEqPreset(preset: EqPreset) {
+  async function handleEqPreset(preset: number) {
     const previous = eqPreset();
     if (previous === preset) return;
     setEqPresetSignal(preset);
@@ -259,27 +265,29 @@ export default function App() {
                 when={connected()}
                 fallback={<ConnectionHelp issue={issue()} />}
               >
-                <Batteries battery={battery()} case={caseState()} wear={wear()} />
+                <Batteries battery={battery()} case={caseState()} wear={wear()} showCase={modelInfo()?.case_battery ?? true} />
               </Show>
 
               <div class="device-controls" inert={!connected()} classList={{ offline: !connected() }}>
-                <NoiseControl
-                  mode={ancMode()}
-                  pending={ancLoading()}
-                  modes={supportedAncModes()}
-                  level={ancLevel()}
-                  levelMax={levelMax()}
-                  showStrength={strengthModes().includes(ancMode())}
-                  onMode={handleAnc}
-                  onLevel={handleLevel}
-                  onLevelCommit={handleLevelCommit}
-                  showWindReduction={modelInfo()?.wind_reduction ?? false}
-                  windReduction={windReduction()}
-                  onWindReduction={handleWindReduction}
-                />
+                <Show when={supportedAncModes().length > 0}>
+                  <NoiseControl
+                    mode={ancMode()}
+                    pending={ancLoading()}
+                    modes={supportedAncModes()}
+                    level={ancLevel()}
+                    levelMax={levelMax()}
+                    showStrength={strengthModes().includes(ancMode())}
+                    onMode={handleAnc}
+                    onLevel={handleLevel}
+                    onLevelCommit={handleLevelCommit}
+                    showWindReduction={modelInfo()?.wind_reduction ?? false}
+                    windReduction={windReduction()}
+                    onWindReduction={handleWindReduction}
+                  />
+                </Show>
                 <SoundPresets
                   preset={eqPreset()}
-                  labels={modelInfo()?.eq_labels ?? null}
+                  presets={modelInfo()?.eq_presets ?? []}
                   onPreset={handleEqPreset}
                   bassBoostLevels={modelInfo()?.bass_boost_levels ?? null}
                   bassBoost={bassBoost()}
