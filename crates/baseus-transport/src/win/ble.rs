@@ -54,10 +54,11 @@ impl GattTransport {
         // Check cached/bonded peripherals first — the device may already be known to the
         // adapter and not actively advertising, so a fresh scan would time out.
         // A candidate that matches by service but fails to connect is not
-        // fatal yet: another entry may still reach the same hardware (the
-        // Bass BC1's SPP fallback after its BLE peripheral fails to open),
-        // so the failure is remembered and tried again as the result only
-        // when no candidate connects.
+        // fatal yet: another candidate of the same pass may still reach the
+        // same hardware (the Bass BC1's SPP fallback after its BLE peripheral
+        // fails to open). Once the whole pass has failed, end the attempt with
+        // that error so the caller retries promptly: the address is in
+        // `rejected`, so scanning on would just wait out SCAN_TIMEOUT.
         let mut last_error: Option<TransportError> = None;
         tracing::info!("checking cached peripherals for any known Baseus device…");
         // No name wait on the cached pass: no scan is running yet, so a name
@@ -80,6 +81,9 @@ impl GattTransport {
                 Ok(None) => {}
                 Err(e) => last_error = Some(e),
             }
+        }
+        if let Some(e) = last_error.take() {
+            return Err(e);
         }
 
         // Scan unfiltered. A ScanFilter with service UUIDs becomes a BlueZ discovery
@@ -113,6 +117,9 @@ impl GattTransport {
                     }
                     adapter.start_scan(ScanFilter::default()).await.ok();
                 }
+                if let Some(e) = last_error.take() {
+                    return Err(e);
+                }
                 tokio::time::sleep(SCAN_POLL).await;
             }
         })
@@ -121,9 +128,8 @@ impl GattTransport {
 
         match found {
             Ok(result) => result,
-            // Scan window elapsed with nothing connected: surface the last
-            // candidate failure if there was one (the SPP fallback got its
-            // chance), otherwise report that nothing matched at all.
+            // The window can lapse mid-pass (SPP paging is slow): surface the
+            // candidate failure if there was one, else that nothing matched.
             Err(_) => Err(
                 last_error.unwrap_or_else(|| TransportError::DeviceNotFound {
                     nearby: nearby.into_iter().collect(),
@@ -271,7 +277,7 @@ async fn connect_with_uuids(
 /// Skipped devices are remembered in `rejected`, and left as they are: they carry the audio.
 ///
 /// A by-service GATT failure is the one `Err` case: the caller records it and
-/// keeps trying the remaining candidates (e.g. the BC1's SPP fallback entry
+/// keeps trying the pass's remaining candidates (e.g. the BC1's SPP fallback entry
 /// after its LE peripheral fails to open) instead of aborting the search on
 /// the first failure; the error surfaces only when nothing connects. The
 /// address joins `rejected` for this attempt only — the next `connect_any`
