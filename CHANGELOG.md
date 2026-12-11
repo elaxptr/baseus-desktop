@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-11
+
 ### Changed
 - **Redesigned interface.** One page instead of tabs: batteries, noise control, sound
   presets, low latency and find-my-earbuds are all visible at once, with settings behind
@@ -12,6 +14,9 @@ All notable changes to this project are documented here. Format loosely follows
 - **New app icon** in place of the default Tauri one; the window is 60 px taller.
 
 ### Added
+- **Bowie MC1 support** (firmware 2.1.21): battery (L/R/case), 6 EQ presets, bass boost
+  on/off, low-latency mode and find-my-earbuds. Captured and tested on a Bowie MC1 by
+  [@aiellown-s](https://github.com/aiellown-s).
 - **Bass BC1 support** (firmware 1.0.13): battery (L/R), 6 EQ presets, bass boost
   on/off, low-latency mode and find-my-earbuds. The BC1 advertises the BP1
   GATT service under the short LE name `Bass BC1` (a second Bluetooth entry

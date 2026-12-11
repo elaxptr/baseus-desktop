@@ -67,7 +67,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: 'baseus-desktop ${{ github.ref_name }}'
           releaseBody: |
-            Desktop companion for Baseus Bass BP1 Pro ANC and BP1 Ultra earbuds.
+            Desktop companion for Baseus Bass BP1 Pro ANC, BP1 Ultra, Bass BC1 and Bowie MC1 earbuds.
 
             **Windows** (10 1903 or later): download `baseus-app_*_x64-setup.exe`. Installed
             copies update themselves.

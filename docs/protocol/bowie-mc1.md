@@ -1,7 +1,7 @@
 # Baseus Bowie MC1 — Packet Table
 
-**Status: decoded from one capture, implemented on the `bowie-mc1` branch, not yet tested
-on real earbuds.**
+**Status: decoded from one capture and implemented over BLE. The capture's owner confirmed
+the app works on their MC1 ([#12](https://github.com/elaxptr/baseus-desktop/issues/12)).**
 
 ## Device identification
 
@@ -20,8 +20,8 @@ HCI snoop log from the owner's phone, attached to
 [#12](https://github.com/elaxptr/baseus-desktop/issues/12) with the list of actions
 taken. The control payloads are extracted in
 [captures/bowie-mc1-app-session.txt](captures/bowie-mc1-app-session.txt). The official app
-talked to the buds over SPP only. The buds also advertise the BP1 Pro's GATT service, but
-no control frames have been exchanged over it yet.
+talked to the buds over SPP only. The buds also advertise the BP1 Pro's GATT service, which
+is what the desktop app uses.
 
 ## Frames
 

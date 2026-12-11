@@ -17,6 +17,7 @@ the `-setup.exe` on Windows (it updates itself), or the `.deb` / `.AppImage` on 
 | Bass BP1 Pro ANC | ✅ Verified | ✅ L/R/case | ✅ 3-mode + strength | ✅ 4 presets | ✅ Low-latency toggle |
 | Bass BP1 Ultra | ✅ Verified (fw 1.0.26) | ✅ L/R/case | ✅ 3-mode + 5 levels, wind reduction | ✅ 4 presets, bass boost, spatial audio | ✅ Low-latency toggle |
 | Bass BC1 | ✅ Verified (fw 1.0.13) | ✅ L/R (case % not reported) | — (open-ear, no ANC) | ✅ 6 presets, bass boost on/off | ✅ Low-latency toggle |
+| Bowie MC1 | ✅ Verified (fw 2.1.21) | ✅ L/R/case | — (no ANC) | ✅ 6 presets, bass boost on/off | ✅ Low-latency toggle |
 
 The Bass BC1 connects over BLE like the BP1s (it shows up as a second,
 shorter-named device, `Bass BC1`), with a Classic SPP fallback on Linux for
@@ -36,7 +37,7 @@ device it has been removed rather than ship promises we can't back.
 
 **Own a different Baseus model?** Adding it is the goal. With an Android phone you can
 record what the official app sends in about 15 minutes, with no root or PC tools — see
-[docs/capture-your-model.md](docs/capture-your-model.md). That's how the BP1 Ultra was added.
+[docs/capture-your-model.md](docs/capture-your-model.md). That's how the BP1 Ultra and Bowie MC1 were added.
 
 ## Features
 
