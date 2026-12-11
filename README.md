@@ -3,8 +3,9 @@
 Open-source desktop client for Baseus earbuds, built by reverse-engineering
 the official Baseus Android app.
 
-**Platform:** Windows 10 1903+ and Linux (BlueZ 5.6x). The Bluetooth layer is
-[btleplug](https://github.com/deviceplug/btleplug), so both backends run the same code.
+**Platform:** Windows 10 1903+, Linux (BlueZ 5.6x) and macOS 11+ (build from source). The
+Bluetooth layer is [btleplug](https://github.com/deviceplug/btleplug), so all
+three run the same code.
 
 **Install:** grab the latest [release](https://github.com/elaxptr/baseus-desktop/releases/latest):
 the `-setup.exe` on Windows (it updates itself), or the `.deb` / `.AppImage` on Linux
@@ -101,6 +102,16 @@ absence, so a binary built without it ignores the embedded frontend and tries to
 `build.devUrl` — the window opens showing
 `Could not connect to localhost: Connection refused`. The Tauri CLI passes the feature
 for you; a bare `cargo build` does not.
+
+### macOS
+
+No extra system packages are needed beyond Xcode Command Line Tools. `pnpm tauri build`
+emits `baseus-app.app` and a `.dmg` under `target/release/bundle/`. There is no prebuilt
+or signed macOS release, so the in-app updater is disabled there.
+
+macOS asks for Bluetooth access on first launch (for the example below, the terminal
+asks instead). CoreBluetooth hides device MAC addresses, so the transport identifies
+peripherals by their `PeripheralId`.
 
 To verify the Bluetooth path without the GUI:
 

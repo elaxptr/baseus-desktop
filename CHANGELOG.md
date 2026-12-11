@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **macOS support** (11 or later), build from source only: no signed release or in-app
+  updates yet. By [@feiry](https://github.com/feiry).
+
 ## [0.5.0] — 2026-12-11
 
 ### Changed
