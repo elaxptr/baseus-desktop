@@ -42,7 +42,7 @@ impl AncMode {
                 &[AncMode::Off, AncMode::Anc, AncMode::Transparency]
             }
             // Open-ear clip-ons: no noise control at all.
-            BaseusModel::BassBc1 => &[],
+            BaseusModel::BassBc1 | BaseusModel::BowieMc1 => &[],
         }
     }
 }
@@ -119,6 +119,7 @@ pub enum BaseusModel {
     Bp1ProAnc,
     Bp1Ultra,
     BassBc1,
+    BowieMc1,
 }
 
 impl BaseusModel {
@@ -127,6 +128,7 @@ impl BaseusModel {
             BaseusModel::Bp1ProAnc,
             BaseusModel::Bp1Ultra,
             BaseusModel::BassBc1,
+            BaseusModel::BowieMc1,
         ]
     }
 
@@ -135,6 +137,7 @@ impl BaseusModel {
             BaseusModel::Bp1ProAnc => "Bass BP1 Pro ANC",
             BaseusModel::Bp1Ultra => "Bass BP1 Ultra",
             BaseusModel::BassBc1 => "Bass BC1",
+            BaseusModel::BowieMc1 => "Bowie MC1",
         }
     }
 
@@ -159,13 +162,28 @@ impl BaseusModel {
             // Ultra is found through the shared service UUID instead and identified
             // by its wire format (see `from_wire_format`).
             BaseusModel::Bp1Ultra => &[],
-            // Classic name from the bonded device; matches are by name only —
-            // the BC1 has no BLE advertisement to key on (see `service_uuid`).
-            // First the LE name ("Bass BC1", seen on its BLE peripheral), then
-            // the classic name ("Baseus Bass BC1", the bonded SPP device).
-            // The desktop app registers one match entry per name, in this
-            // order: BLE first, SPP fallback second.
+            // The LE name first, then the classic (SPP) one: see `spp_name`.
             BaseusModel::BassBc1 => &["Bass BC1", "Baseus Bass BC1"],
+            BaseusModel::BowieMc1 => &["Bowie MC1", "Baseus Bowie MC1"],
+        }
+    }
+
+    /// Which of `advertising_names` belongs to the classic device, reached over SPP
+    /// when the LE one isn't advertising.
+    pub fn spp_name(self) -> Option<&'static str> {
+        match self {
+            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra => None,
+            BaseusModel::BassBc1 => Some("Baseus Bass BC1"),
+            BaseusModel::BowieMc1 => Some("Baseus Bowie MC1"),
+        }
+    }
+
+    /// Whether the advertised name alone identifies the model. These share the BP1
+    /// Pro's service and wire format, so `from_wire_format` must not override it.
+    pub fn identified_by_name(self) -> bool {
+        match self {
+            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra => false,
+            BaseusModel::BassBc1 | BaseusModel::BowieMc1 => true,
         }
     }
 
@@ -178,9 +196,10 @@ impl BaseusModel {
     /// first notification.
     pub fn service_uuid(self) -> &'static str {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra | BaseusModel::BassBc1 => {
-                ble_uuids::SERVICE
-            }
+            BaseusModel::Bp1ProAnc
+            | BaseusModel::Bp1Ultra
+            | BaseusModel::BassBc1
+            | BaseusModel::BowieMc1 => ble_uuids::SERVICE,
         }
     }
 
@@ -190,16 +209,19 @@ impl BaseusModel {
     /// characteristics). SPP fallback entries ignore these.
     pub fn gatt_uuids(self) -> (&'static str, &'static str) {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra | BaseusModel::BassBc1 => {
-                (ble_uuids::NOTIFY, ble_uuids::WRITE)
-            }
+            BaseusModel::Bp1ProAnc
+            | BaseusModel::Bp1Ultra
+            | BaseusModel::BassBc1
+            | BaseusModel::BowieMc1 => (ble_uuids::NOTIFY, ble_uuids::WRITE),
         }
     }
 
     /// Frame envelope this model speaks.
     pub fn wire_format(self) -> WireFormat {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 => WireFormat::Plain,
+            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 | BaseusModel::BowieMc1 => {
+                WireFormat::Plain
+            }
             BaseusModel::Bp1Ultra => WireFormat::Crc,
         }
     }
@@ -220,7 +242,7 @@ impl BaseusModel {
     /// The BP1 Ultra exposes five discrete levels (`34 01 01`…`34 01 05`).
     pub fn anc_levels(self) -> Option<u8> {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 => None,
+            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 | BaseusModel::BowieMc1 => None,
             BaseusModel::Bp1Ultra => Some(5),
         }
     }
@@ -231,7 +253,7 @@ impl BaseusModel {
         match self {
             BaseusModel::Bp1ProAnc => &[AncMode::Anc, AncMode::Transparency],
             BaseusModel::Bp1Ultra => &[AncMode::Anc],
-            BaseusModel::BassBc1 => &[],
+            BaseusModel::BassBc1 | BaseusModel::BowieMc1 => &[],
         }
     }
 
@@ -241,7 +263,7 @@ impl BaseusModel {
             BaseusModel::Bp1ProAnc => None,
             BaseusModel::Bp1Ultra => Some(3),
             // On/off only — presented as a single level.
-            BaseusModel::BassBc1 => Some(1),
+            BaseusModel::BassBc1 | BaseusModel::BowieMc1 => Some(1),
         }
     }
 
@@ -255,21 +277,21 @@ impl BaseusModel {
         self == BaseusModel::Bp1Ultra
     }
 
-    /// Whether the find-my-earbuds command is known for this model. The BP1 Ultra
-    /// opcode was not captured (the official app gates the feature behind a login).
     /// Whether the model reports case battery at all (the `27` frame).
     /// The BC1 never sends one — in the dump, on seating a bud, or on query —
     /// so the UI hides the case card rather than showing a permanent "–".
     pub fn supports_case_battery(self) -> bool {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra => true,
+            BaseusModel::Bp1ProAnc | BaseusModel::Bp1Ultra | BaseusModel::BowieMc1 => true,
             BaseusModel::BassBc1 => false,
         }
     }
 
+    /// Whether the find-my-earbuds command is known for this model. The BP1 Ultra
+    /// opcode was not captured (the official app gates the feature behind a login).
     pub fn supports_find_earbud(self) -> bool {
         match self {
-            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 => true,
+            BaseusModel::Bp1ProAnc | BaseusModel::BassBc1 | BaseusModel::BowieMc1 => true,
             BaseusModel::Bp1Ultra => false,
         }
     }
@@ -315,7 +337,7 @@ impl BaseusModel {
                     label: "Clear Treble",
                 },
             ],
-            BaseusModel::BassBc1 => &[
+            BaseusModel::BassBc1 | BaseusModel::BowieMc1 => &[
                 EqPresetInfo {
                     id: 0x00,
                     label: "Baseus Classic",
@@ -440,6 +462,21 @@ mod tests {
             None
         );
         assert!(AncMode::supported_by(BaseusModel::BassBc1).is_empty());
+    }
+
+    #[test]
+    fn bowie_mc1_names_resolve() {
+        for name in ["Bowie MC1", "Baseus Bowie MC1"] {
+            assert_eq!(
+                BaseusModel::from_advertising_name(name),
+                Some(BaseusModel::BowieMc1)
+            );
+        }
+        for model in BaseusModel::all() {
+            if let Some(name) = model.spp_name() {
+                assert!(model.advertising_names().contains(&name));
+            }
+        }
     }
 
     #[test]

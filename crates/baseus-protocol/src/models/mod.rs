@@ -11,9 +11,11 @@ pub enum DecodeError {
 }
 
 pub mod bass_bc1;
+pub mod bowie_mc1;
 pub mod bp1_pro_anc;
 pub mod bp1_ultra;
 
 pub use bass_bc1::BassBc1;
+pub use bowie_mc1::BowieMc1;
 pub use bp1_pro_anc::Bp1ProAnc;
 pub use bp1_ultra::Bp1Ultra;

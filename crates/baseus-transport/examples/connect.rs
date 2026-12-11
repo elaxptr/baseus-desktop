@@ -16,9 +16,11 @@ use std::time::Duration;
 use baseus_protocol::{
     models::{
         bass_bc1::BassBc1,
+        bowie_mc1::BowieMc1,
         bp1_ultra::{self, Bp1Ultra},
         Bp1ProAnc,
     },
+    types::spp_uuids,
     AncMode, BaseusModel, DeviceEvent, WireFormat,
 };
 use baseus_transport::{win::ble::GattTransport, DeviceMatch, TransportKind};
@@ -57,12 +59,15 @@ fn command_bytes(model: BaseusModel, arg: &str) -> Option<Vec<u8>> {
             "fw:?" => Bp1Ultra::encode_query(bp1_ultra::op::FIRMWARE),
             _ => return None,
         }),
-        // BC1: eq:<hex preset id> (00, 03, 07, 09, 0a, 0b), bass/game toggles
+        // BC1 and MC1: eq:<hex preset id> (00, 03, 07, 09, 0a, 0b), bass/game toggles
         // and find-my-earbuds (findoff:… stops the tone).
-        BaseusModel::BassBc1 => {
+        BaseusModel::BassBc1 | BaseusModel::BowieMc1 => {
             if let Some(id_str) = arg.strip_prefix("eq:") {
                 let id = u8::from_str_radix(id_str.trim_start_matches("0x"), 16).ok()?;
-                BassBc1::encode_eq(id)
+                match model {
+                    BaseusModel::BowieMc1 => BowieMc1::encode_eq(id),
+                    _ => BassBc1::encode_eq(id),
+                }
             } else {
                 Some(match arg {
                     "dump" => vec![0xBA, 0x01],
@@ -89,6 +94,7 @@ fn describe(model: BaseusModel, data: &[u8]) -> String {
                 BaseusModel::Bp1ProAnc => Bp1ProAnc::decode_frame(&frame).ok(),
                 BaseusModel::Bp1Ultra => Bp1Ultra::decode_frame(&frame).ok(),
                 BaseusModel::BassBc1 => BassBc1::decode_frame(&frame).ok(),
+                BaseusModel::BowieMc1 => BowieMc1::decode_frame(&frame).ok(),
             };
             match event {
                 Some(ev) => format!("cmd={:#04x} {ev:?}", frame.cmd),
@@ -107,37 +113,28 @@ async fn main() {
         )
         .init();
 
-    // One entry per advertising name, in `advertising_names()` order. The
-    // Bass BC1 gets a BLE entry and an SPP fallback entry (see device.rs).
+    // One entry per advertising name, in `advertising_names()` order (see device.rs).
     let mut entries: Vec<DeviceMatch> = Vec::new();
     for m in BaseusModel::all() {
         let (notify_uuid, write_uuid) = m.gatt_uuids();
         let service_uuid = m.service_uuid();
-        if *m == BaseusModel::BassBc1 {
+        for &name in m.advertising_names() {
+            let spp = m.spp_name() == Some(name);
             entries.push(DeviceMatch {
-                name: "Bass BC1",
-                service_uuid,
+                name,
+                service_uuid: if spp {
+                    spp_uuids::SERIAL_PORT
+                } else {
+                    service_uuid
+                },
                 notify_uuid,
                 write_uuid,
-                kind: TransportKind::Ble,
+                kind: if spp {
+                    TransportKind::Spp
+                } else {
+                    TransportKind::Ble
+                },
             });
-            entries.push(DeviceMatch {
-                name: "Baseus Bass BC1",
-                service_uuid: baseus_protocol::types::spp_uuids::SERIAL_PORT,
-                notify_uuid: "",
-                write_uuid: "",
-                kind: TransportKind::Spp,
-            });
-        } else {
-            for name in m.advertising_names() {
-                entries.push(DeviceMatch {
-                    name,
-                    service_uuid,
-                    notify_uuid,
-                    write_uuid,
-                    kind: TransportKind::Ble,
-                });
-            }
         }
     }
 
@@ -164,7 +161,7 @@ async fn main() {
         offset += name_count;
     }
 
-    if advertised_model != BaseusModel::BassBc1 {
+    if !advertised_model.identified_by_name() {
         transport
             .send(&[0xBA, 0x05, 0x00])
             .await
@@ -177,8 +174,8 @@ async fn main() {
         .await
         .ok()
         .and_then(Result::ok);
-    let model = if advertised_model == BaseusModel::BassBc1 {
-        BaseusModel::BassBc1
+    let model = if advertised_model.identified_by_name() {
+        advertised_model
     } else {
         first
             .as_deref()

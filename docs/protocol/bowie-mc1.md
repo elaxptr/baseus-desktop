@@ -1,6 +1,7 @@
 # Baseus Bowie MC1 — Packet Table
 
-**Status: decoded from one capture, not verified over BLE, not supported by the app.**
+**Status: decoded from one capture, implemented on the `bowie-mc1` branch, not yet tested
+on real earbuds.**
 
 ## Device identification
 
@@ -10,7 +11,7 @@
 | Firmware | 2.1.21 (left and right) |
 | Official app | `com.baseus.intelligent` 2.18.0 |
 | BT profiles seen | Classic SPP (control, RFCOMM DLCI 2), A2DP, AVRCP, HFP |
-| BLE control service | **Unknown.** The capture has no LE traffic to the buds. |
+| BLE control service | `53527aa4-…`, advertised as `Bowie MC1` (owner's nRF Connect scan) |
 | Control protocol | The BP1 Pro ANC's plain `BA`/`AA` frames ([bp1-pro-anc.md](bp1-pro-anc.md)) |
 
 ## Source
@@ -19,8 +20,8 @@ HCI snoop log from the owner's phone, attached to
 [#12](https://github.com/elaxptr/baseus-desktop/issues/12) with the list of actions
 taken. The control payloads are extracted in
 [captures/bowie-mc1-app-session.txt](captures/bowie-mc1-app-session.txt). The official app
-talked to the buds over SPP only, so whether the buds expose the BP1 Pro's GATT service
-(`53527aa4-…`) over BLE, which is all this app can use, is not known yet.
+talked to the buds over SPP only. The buds also advertise the BP1 Pro's GATT service, but
+no control frames have been exchanged over it yet.
 
 ## Frames
 
@@ -36,10 +37,12 @@ buds → app, no length or CRC.
 | `BA 24 01` / `BA 24 00` → `AA 24 01`, then `AA 23 01` / `AA 23 00` | Low-latency on / off: flat ack, then state |
 | `BA 10 00 01` / `BA 10 00 00` → `AA 10 01` | Find left: start / stop |
 | `BA 10 01 01` / `BA 10 01 00` → `AA 10 01` | Find right: start / stop |
-| `BA 42` → `AA 42 <preset>` | Current EQ preset |
-| `BA 30` → `AA 30 00` | Noise-control query. Always `00` (Off); the MC1 has no ANC. |
+| `BA 42` → `AA 42 00` | EQ query; always `00` in the capture |
 
-### New on the MC1
+### Different from the BP1 Pro ANC
+
+`BA 30` → `AA 30 <preset>` is the active EQ preset, not noise control (the MC1 has none).
+Only `00` was captured here; the near-identical [Bass BC1](bass-bc1.md) shows the meaning.
 
 **Status dump.** `BA 01` makes the buds send their whole state in one burst:
 
@@ -50,7 +53,7 @@ AA 02 64 00 64 01      battery
 AA 23 00               low latency off
 AA 27 64 00            case battery
 AA 53 01               bass boost on
-AA 30 00               noise control off
+AA 30 00               active EQ preset 0
 AA 19 01 21 15 21 15   firmware: L 0x21 0x15 = 2.1.21, R 2.1.21
 AA 36 01               unknown
 ```
@@ -66,22 +69,21 @@ AA 36 01               unknown
 by a filter table, and the buds ack with a flat `AA 31 01`:
 
 ```
-BA 31 <preset> 32 00 78 00 07 00 | 04 00 94 11 32 00 0A 00 | 01 00 E0 2E F0 00 07 00 | …
+BA 31 <preset> 32 00 78 00 07 00 04 00 | 94 11 32 00 0A 00 01 00 | E0 2E F0 00 07 00 02 00 | …
 ```
 
-The table looks like 8-byte filter entries (type, frequency in Hz, gain, Q, all u16 LE:
-`04 00 | 94 11 = 4500 Hz | …`), with a shared head and per-preset tail. The app would replay
-each table verbatim, so its exact meaning doesn't matter. Full frames are in the capture
-file. Preset ids, in the order the owner selected them:
+The table is 8-byte filter entries (frequency in Hz, gain, Q, type, all u16 LE), with a
+shared head and a per-preset tail. The app replays each table verbatim. Ids, confirmed by
+the owner:
 
-| Preset | Id | Confidence |
-|---|---|---|
-| Baseus Classic | `00` | Reported by `AA 42 00` at start and re-selected last |
-| Hi-Fi Live | `03` | Inferred from the order of the action list |
-| Jazz | `07` | Inferred |
-| Treble Boost | `09` | Inferred |
-| Acoustic | `0A` | Inferred |
-| Rock Classic | `0B` | Inferred |
+| Preset | Id |
+|---|---|
+| Baseus Classic | `00` |
+| Hi-Fi Live | `03` |
+| Jazz | `07` |
+| Treble Boost | `09` |
+| Acoustic | `0A` |
+| Rock Classic | `0B` |
 
 The gaps suggest one id space shared with larger preset lists (the EP10 Pro lists eight,
 see [#5](https://github.com/elaxptr/baseus-desktop/issues/5)).
@@ -95,14 +97,11 @@ no gesture UI, so this is left undecoded.
 
 ### Unknown
 
-- `BA 3B`: sent by the app after every unsolicited battery/case/noise-control burst. No
+- `BA 3B`: sent by the app after every unsolicited battery/case/EQ burst. No
   reply. Probably an acknowledgement; not needed to drive the buds.
 - `AA 36 01`: part of the status dump.
 
-## Before the app can support it
+## Before this ships
 
-1. Confirm the buds expose service `53527aa4-29f7-ae11-4e74-997334782568` over BLE, and
-   under what LE name (nRF Connect on the phone, or a scan from Windows). Without it the
-   app would need an SPP transport.
-2. Confirm the EQ preset order.
-3. The owner tests a build: battery, bass boost, EQ, low latency, find.
+The owner tests a build over BLE: connection, battery (left, right, case), EQ, bass boost,
+low latency and find.

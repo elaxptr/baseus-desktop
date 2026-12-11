@@ -4,6 +4,7 @@ use baseus_protocol::{
     framing::WireFormat,
     models::{
         bass_bc1::BassBc1,
+        bowie_mc1::BowieMc1,
         bp1_pro_anc::Bp1ProAnc,
         bp1_ultra::{self, Bp1Ultra},
     },
@@ -120,7 +121,7 @@ pub struct ModelInfo {
     pub eq_presets: &'static [EqPresetInfo],
     /// Whether `eq_preset_update` events reflect the device's actual preset and should
     /// drive the UI. Verified for the BP1 Ultra (`30 IDX`, pushed on connect) and
-    /// the Bass BC1 (`30`/`42` in the status dump); not for the BP1 Pro, whose
+    /// the Bass BC1 and Bowie MC1 (`30`/`42` in the status dump); not for the BP1 Pro, whose
     /// EQ acks only echo what was commanded.
     pub eq_state: bool,
 }
@@ -245,7 +246,7 @@ impl ModelInfo {
     fn of(model: BaseusModel) -> Self {
         let eq_state = match model {
             BaseusModel::Bp1ProAnc => false,
-            BaseusModel::Bp1Ultra | BaseusModel::BassBc1 => true,
+            BaseusModel::Bp1Ultra | BaseusModel::BassBc1 | BaseusModel::BowieMc1 => true,
         };
         Self {
             name: model.display_name(),
@@ -267,39 +268,28 @@ pub async fn run_loop(app: AppHandle, mut cmd_rx: CommandReceiver) {
     // Build the device list from the protocol registry.
     // One match entry per advertising name, in `advertising_names()` order
     // (the model-from-entry-index logic in the loop below relies on that
-    // alignment). The Bass BC1 gets two entries for its one model: the BLE
-    // peripheral first ("Bass BC1", shared BP1 GATT service), then the
-    // classic SPP device as a fallback ("Baseus Bass BC1") for when the LE
-    // peripheral is not advertising but the bonded classic device is.
+    // alignment).
     let mut device_entries: Vec<DeviceMatch> = Vec::new();
     for m in BaseusModel::all() {
         let (notify_uuid, write_uuid) = m.gatt_uuids();
         let service_uuid = m.service_uuid();
-        if *m == BaseusModel::BassBc1 {
+        for &name in m.advertising_names() {
+            let spp = m.spp_name() == Some(name);
             device_entries.push(DeviceMatch {
-                name: "Bass BC1",
-                service_uuid,
+                name,
+                service_uuid: if spp {
+                    spp_uuids::SERIAL_PORT
+                } else {
+                    service_uuid
+                },
                 notify_uuid,
                 write_uuid,
-                kind: TransportKind::Ble,
+                kind: if spp {
+                    TransportKind::Spp
+                } else {
+                    TransportKind::Ble
+                },
             });
-            device_entries.push(DeviceMatch {
-                name: "Baseus Bass BC1",
-                service_uuid: spp_uuids::SERIAL_PORT,
-                notify_uuid: "",
-                write_uuid: "",
-                kind: TransportKind::Spp,
-            });
-        } else {
-            for name in m.advertising_names() {
-                device_entries.push(DeviceMatch {
-                    name,
-                    service_uuid,
-                    notify_uuid,
-                    write_uuid,
-                    kind: TransportKind::Ble,
-                });
-            }
         }
     }
 
@@ -322,21 +312,20 @@ pub async fn run_loop(app: AppHandle, mut cmd_rx: CommandReceiver) {
 
                 // BP1 handshake. The BP1 Ultra ignores plain `BA` frames, so it is
                 // harmless there, and it is needed before the model is known.
-                // The BC1 is never spoken to over BLE and its capture shows no
-                // such handshake, so it is skipped there.
-                if advertised_model != BaseusModel::BassBc1 {
+                // The BC1 and MC1 captures show no such handshake, so it is skipped there.
+                if !advertised_model.identified_by_name() {
                     if let Err(e) = transport.send(&[0xBA, 0x05, 0x00]).await {
                         tracing::warn!("handshake send failed: {e}");
                     }
                 }
 
                 // Models sharing a GATT service are told apart by their wire format.
-                // The BC1 shares the plain format with the BP1 Pro, but its
+                // The BC1 and MC1 share the plain format with the BP1 Pro, but their
                 // entries match uniquely (LE name + service, or classic name
                 // over SPP), so the registry entry already identifies it —
                 // the wire format must not override that.
                 let first = identify(&mut transport).await;
-                let connected_model = if advertised_model == BaseusModel::BassBc1 {
+                let connected_model = if advertised_model.identified_by_name() {
                     advertised_model
                 } else {
                     first
@@ -362,7 +351,9 @@ pub async fn run_loop(app: AppHandle, mut cmd_rx: CommandReceiver) {
 
                 let initial_queries: Vec<Vec<u8>> = match connected_model {
                     BaseusModel::Bp1Ultra => Bp1Ultra::initial_queries().to_vec(),
-                    BaseusModel::BassBc1 => BassBc1::initial_queries().to_vec(),
+                    BaseusModel::BassBc1 | BaseusModel::BowieMc1 => {
+                        BassBc1::initial_queries().to_vec()
+                    }
                     BaseusModel::Bp1ProAnc => Vec::new(),
                 };
                 for query in initial_queries {
@@ -434,6 +425,13 @@ fn decode_notification(
             events
         }
         BaseusModel::BassBc1 => match BassBc1::decode_frame(&frame) {
+            Ok(ev) => vec![ev],
+            Err(e) => {
+                tracing::debug!("unhandled frame cmd={:#04x}: {e}", frame.cmd);
+                Vec::new()
+            }
+        },
+        BaseusModel::BowieMc1 => match BowieMc1::decode_frame(&frame) {
             Ok(ev) => vec![ev],
             Err(e) => {
                 tracing::debug!("unhandled frame cmd={:#04x}: {e}", frame.cmd);
@@ -666,29 +664,36 @@ async fn execute_command(
         (DeviceCommand::FindEarbud(_), BaseusModel::Bp1Ultra) => {
             return Err("find-my-earbuds is not supported on the BP1 Ultra yet".into());
         }
-        // Bass BC1 — captured from the official app over SPP (docs/protocol/bass-bc1.md).
-        // Open-ear model: there is no noise control to switch.
-        (DeviceCommand::SetAncMode(..), BaseusModel::BassBc1) => {
-            return Err("noise control is not supported on the Bass BC1".into());
+        // Bass BC1 and Bowie MC1 — captured from the official app over SPP
+        // (docs/protocol/bass-bc1.md, bowie-mc1.md). Open-ear models: there is no noise control to switch.
+        (DeviceCommand::SetAncMode(..), BaseusModel::BassBc1 | BaseusModel::BowieMc1) => {
+            return Err(format!(
+                "noise control is not supported on the {}",
+                model.display_name()
+            ));
         }
+        (DeviceCommand::SetEqPreset(preset), BaseusModel::BowieMc1) => BowieMc1::encode_eq(*preset)
+            .ok_or_else(|| format!("unknown EQ preset {preset:#04x} for the Bowie MC1"))?,
         (DeviceCommand::SetEqPreset(preset), BaseusModel::BassBc1) => {
             BassBc1::encode_eq(*preset)
                 .ok_or_else(|| format!("unknown EQ preset {preset:#04x} for the Bass BC1"))?
         }
-        (DeviceCommand::SetGameMode(on), BaseusModel::BassBc1) => BassBc1::encode_low_latency(*on),
-        (DeviceCommand::SetBassBoost(on, _), BaseusModel::BassBc1) => {
+        (DeviceCommand::SetGameMode(on), BaseusModel::BassBc1 | BaseusModel::BowieMc1) => {
+            BassBc1::encode_low_latency(*on)
+        }
+        (DeviceCommand::SetBassBoost(on, _), BaseusModel::BassBc1 | BaseusModel::BowieMc1) => {
             BassBc1::encode_bass_boost(*on)
         }
-        (DeviceCommand::FindEarbud(Side::Left), BaseusModel::BassBc1) => {
+        (DeviceCommand::FindEarbud(Side::Left), BaseusModel::BassBc1 | BaseusModel::BowieMc1) => {
             BassBc1::encode_find(0, true)
         }
-        (DeviceCommand::FindEarbud(Side::Right), BaseusModel::BassBc1) => {
+        (DeviceCommand::FindEarbud(Side::Right), BaseusModel::BassBc1 | BaseusModel::BowieMc1) => {
             BassBc1::encode_find(1, true)
         }
         (
             DeviceCommand::SetSpatialAudio(_) | DeviceCommand::SetWindReduction(_),
-            BaseusModel::BassBc1,
-        ) => return Err("not supported on the Bass BC1".into()),
+            BaseusModel::BassBc1 | BaseusModel::BowieMc1,
+        ) => return Err(format!("not supported on the {}", model.display_name())),
     };
     transport.send(&bytes).await.map_err(|e| e.to_string())
 }
