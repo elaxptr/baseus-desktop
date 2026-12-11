@@ -3,7 +3,7 @@ mod device;
 mod settings;
 mod tray;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 use tauri::Emitter;
 use tauri::Manager;
 
@@ -29,10 +29,9 @@ pub fn run() {
             }
         }));
 
-    // The bundled updater ships Windows/macOS artifacts only; on Linux the app is
-    // installed and updated through the distro, and initialising the plugin without
-    // a `plugins.updater` config aborts startup outright.
-    #[cfg(not(target_os = "linux"))]
+    // Upstream releases ship updater artifacts for Windows only: Linux updates through
+    // the distro, and there is no signed macOS build, so a check there always fails.
+    #[cfg(target_os = "windows")]
     {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -59,7 +58,7 @@ pub fn run() {
             tauri::async_runtime::spawn(device::run_loop(handle, cmd_rx));
 
             // Background update check — silent, fires 10s after startup.
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
             {
                 let handle2 = app.handle().clone();
                 tauri::async_runtime::spawn(async move {

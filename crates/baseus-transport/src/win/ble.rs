@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use btleplug::api::{
-    BDAddr, Central, Manager as _, Peripheral as _, PeripheralProperties, ScanFilter, WriteType,
+    Central, Manager as _, Peripheral as _, PeripheralProperties, ScanFilter, WriteType,
 };
-use btleplug::platform::{Adapter, Manager, Peripheral};
+use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::StreamExt;
 use uuid::Uuid;
 
@@ -23,7 +23,9 @@ const NAME_RESOLVE_POLL: Duration = Duration::from_millis(250);
 
 /// Devices found to lack the control service, kept for the life of the process so later
 /// attempts don't connect them again (each try pages the earbuds' classic audio device).
-static NOT_CONTROL: Mutex<BTreeSet<BDAddr>> = Mutex::new(BTreeSet::new());
+/// Keyed by `PeripheralId`, not address: CoreBluetooth hides MACs and reports every
+/// peripheral as `00:00:00:00:00:00`, so one rejection would hide them all.
+static NOT_CONTROL: Mutex<BTreeSet<PeripheralId>> = Mutex::new(BTreeSet::new());
 
 pub struct GattTransport {
     peripheral: Peripheral,
@@ -286,9 +288,9 @@ async fn try_candidate(
     peripheral: Peripheral,
     device: DeviceMatch<'_>,
     by_service: bool,
-    rejected: &mut BTreeSet<BDAddr>,
+    rejected: &mut BTreeSet<PeripheralId>,
 ) -> Result<Option<DeviceTransport>, TransportError> {
-    let address = peripheral.address();
+    let id = peripheral.id();
     // SPP models (Bass BC1) have no GATT control service to discover: the
     // peripheral btleplug found by name/service is the classic device, and
     // the control channel is an RFCOMM socket to its address. A failed page
@@ -300,20 +302,18 @@ async fn try_candidate(
         // scan timeout and every other task stay responsive while it runs.
         // (The blocking task itself can't be cancelled when the scan window
         // lapses; it ends on its own bounded wait and is simply dropped.)
-        let bdaddr = address.into_inner();
+        let bdaddr = peripheral.address().into_inner();
         let joined = tokio::task::spawn_blocking(move || SppTransport::connect(bdaddr)).await;
         return match joined {
             Ok(Ok(transport)) => Ok(Some(DeviceTransport::Spp(transport))),
             Ok(Err(e)) => {
-                tracing::info!("{address} is not reachable over SPP ({e}), trying the next match");
-                rejected.insert(address);
+                tracing::info!("{id:?} is not reachable over SPP ({e}), trying the next match");
+                rejected.insert(id);
                 Ok(None)
             }
             Err(e) => {
-                tracing::info!(
-                    "SPP connect task for {address} failed ({e}), trying the next match"
-                );
-                rejected.insert(address);
+                tracing::info!("SPP connect task for {id:?} failed ({e}), trying the next match");
+                rejected.insert(id);
                 Ok(None)
             }
         };
@@ -321,20 +321,20 @@ async fn try_candidate(
     match connect_with_uuids(peripheral, device).await {
         Ok(transport) => Ok(Some(DeviceTransport::Ble(transport))),
         Err(e) if !by_service || matches!(e, TransportError::ServiceNotFound) => {
-            tracing::info!("{address} is not the control device ({e}), trying the next match");
+            tracing::info!("{id:?} is not the control device ({e}), trying the next match");
             if matches!(e, TransportError::ServiceNotFound) {
                 if let Ok(mut known) = NOT_CONTROL.lock() {
-                    known.insert(address);
+                    known.insert(id.clone());
                 }
             }
-            rejected.insert(address);
+            rejected.insert(id);
             Ok(None)
         }
         Err(e) => {
             tracing::info!(
-                "{address} matched by service but failed to open ({e}), trying the next match"
+                "{id:?} matched by service but failed to open ({e}), trying the next match"
             );
-            rejected.insert(address);
+            rejected.insert(id);
             Err(e)
         }
     }
@@ -366,21 +366,21 @@ async fn find_matches(
     adapter: &Adapter,
     devices: &[DeviceMatch<'_>],
     nearby: &mut BTreeSet<String>,
-    rejected: &BTreeSet<BDAddr>,
+    rejected: &BTreeSet<PeripheralId>,
     unnamed_service: UnnamedServiceMatch,
 ) -> btleplug::Result<Vec<(Peripheral, usize, bool)>> {
     let mut by_service = Vec::new();
     let mut by_name = Vec::new();
     for p in adapter.peripherals().await? {
-        if rejected.contains(&p.address()) {
+        if rejected.contains(&p.id()) {
             continue;
         }
         let Ok(Some(mut props)) = p.properties().await else {
             continue;
         };
         tracing::debug!(
-            "peripheral {} name={:?} services={:?}",
-            p.address(),
+            "peripheral {:?} name={:?} services={:?}",
+            p.id(),
             props.local_name,
             props.services
         );
@@ -409,8 +409,8 @@ async fn find_matches(
                     .is_some();
                 if name_arrived {
                     tracing::debug!(
-                        "peripheral {} name arrived during resolve wait: {:?}",
-                        p.address(),
+                        "peripheral {:?} name arrived during resolve wait: {:?}",
+                        p.id(),
                         fresh.local_name
                     );
                     props = fresh;
@@ -511,7 +511,7 @@ mod tests {
 
     fn props(name: Option<&str>, services: &[&str]) -> PeripheralProperties {
         PeripheralProperties {
-            address: BDAddr::default(),
+            address: btleplug::api::BDAddr::default(),
             address_type: None,
             local_name: name.map(str::to_string),
             tx_power_level: None,
