@@ -9,6 +9,13 @@ All notable changes to this project are documented here. Format loosely follows
 - **macOS support** (11 or later), build from source only: no signed release or in-app
   updates yet. By [@feiry](https://github.com/feiry).
 
+### Fixed
+- **Earbuds found at the end of a scan were cut off and reported as "not found".** The
+  20 s scan timeout also covered the connect, so earbuds that turned up near the end of
+  the window were dropped halfway and the app said "No supported earbuds found". The
+  window now bounds only the search: a connect that has started gets its own time limit
+  and finishes, and one that times out says it couldn't open the control channel.
+
 ## [0.5.0] — 2026-12-11
 
 ### Changed
