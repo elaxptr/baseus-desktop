@@ -13,6 +13,9 @@ use crate::{spp::SppTransport, DeviceMatch, DeviceTransport, TransportError, Tra
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 const SCAN_POLL: Duration = Duration::from_millis(500);
+/// Time a single connect may take once a device is found, on top of the scan
+/// window. Covers the slowest path, an SPP page (up to ~20 s).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to re-read a peripheral's properties looking for its advertised
 /// name when only the shared control service has matched so far. Several
 /// models share that service, and the name (in the scan response) can lag the
@@ -99,45 +102,54 @@ impl GattTransport {
             .await
             .map_err(|e| TransportError::AdapterUnavailable(e.to_string()))?;
 
-        let found = tokio::time::timeout(SCAN_TIMEOUT, async {
-            loop {
-                let candidates = find_matches(
-                    &adapter,
-                    devices,
-                    &mut nearby,
-                    &rejected,
-                    UnnamedServiceMatch::WaitForName,
-                )
-                .await
-                .map_err(|e| TransportError::ConnectionFailed(e.to_string()))?;
-                for (p, idx, by_service) in candidates {
-                    adapter.stop_scan().await.ok();
-                    match try_candidate(p, devices[idx], by_service, &mut rejected).await {
-                        Ok(Some(transport)) => return Ok((transport, idx)),
-                        Ok(None) => {}
-                        Err(e) => last_error = Some(e),
+        // The window bounds the search only. A connect that has started gets its
+        // own CONNECT_TIMEOUT, so earbuds found at the end of the window aren't
+        // cut off halfway and reported as "not found".
+        let deadline = tokio::time::Instant::now() + SCAN_TIMEOUT;
+        let result = 'scan: loop {
+            let search = tokio::time::timeout_at(deadline, async {
+                loop {
+                    let candidates = find_matches(
+                        &adapter,
+                        devices,
+                        &mut nearby,
+                        &rejected,
+                        UnnamedServiceMatch::WaitForName,
+                    )
+                    .await
+                    .map_err(|e| TransportError::ConnectionFailed(e.to_string()))?;
+                    if !candidates.is_empty() {
+                        return Ok(candidates);
                     }
-                    adapter.start_scan(ScanFilter::default()).await.ok();
+                    tokio::time::sleep(SCAN_POLL).await;
                 }
-                if let Some(e) = last_error.take() {
-                    return Err(e);
+            })
+            .await;
+            let candidates = match search {
+                Ok(Ok(candidates)) => candidates,
+                Ok(Err(e)) => break Err(e),
+                Err(_) => {
+                    break Err(TransportError::DeviceNotFound {
+                        nearby: nearby.into_iter().collect(),
+                    })
                 }
-                tokio::time::sleep(SCAN_POLL).await;
+            };
+            for (p, idx, by_service) in candidates {
+                adapter.stop_scan().await.ok();
+                let attempt = try_candidate(p, devices[idx], by_service, &mut rejected);
+                match connect_within(CONNECT_TIMEOUT, devices[idx].name, attempt).await {
+                    Ok(Some(transport)) => break 'scan Ok((transport, idx)),
+                    Ok(None) => {}
+                    Err(e) => last_error = Some(e),
+                }
+                adapter.start_scan(ScanFilter::default()).await.ok();
             }
-        })
-        .await;
+            if let Some(e) = last_error.take() {
+                break Err(e);
+            }
+        };
         adapter.stop_scan().await.ok();
-
-        match found {
-            Ok(result) => result,
-            // The window can lapse mid-pass (SPP paging is slow): surface the
-            // candidate failure if there was one, else that nothing matched.
-            Err(_) => Err(
-                last_error.unwrap_or_else(|| TransportError::DeviceNotFound {
-                    nearby: nearby.into_iter().collect(),
-                }),
-            ),
-        }
+        result
     }
 
     pub async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
@@ -154,6 +166,22 @@ impl GattTransport {
     pub async fn is_connected(&self) -> bool {
         self.peripheral.is_connected().await.unwrap_or(false)
     }
+}
+
+/// Run one connect attempt under its own time limit, so a device found late in
+/// the scan window still gets the time it needs, and a hung connect still ends.
+async fn connect_within<T>(
+    limit: Duration,
+    name: &str,
+    attempt: impl std::future::Future<Output = Result<Option<T>, TransportError>>,
+) -> Result<Option<T>, TransportError> {
+    tokio::time::timeout(limit, attempt)
+        .await
+        .unwrap_or_else(|_| {
+            Err(TransportError::ConnectionFailed(format!(
+                "timed out connecting to {name}"
+            )))
+        })
 }
 
 async fn get_adapter() -> Result<Adapter, TransportError> {
@@ -524,6 +552,26 @@ mod tests {
                 .collect(),
             class: None,
         }
+    }
+
+    #[tokio::test]
+    async fn slow_connect_within_its_limit_completes() {
+        let got = connect_within(Duration::from_millis(500), "Bass BP1 Pro", async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(Some(7))
+        })
+        .await;
+        assert!(matches!(got, Ok(Some(7))));
+    }
+
+    #[tokio::test]
+    async fn hung_connect_is_a_connect_failure_naming_the_device() {
+        let hung = std::future::pending::<Result<Option<()>, TransportError>>();
+        let got = connect_within(Duration::from_millis(50), "Bass BP1 Pro", hung).await;
+        assert!(matches!(
+            got,
+            Err(TransportError::ConnectionFailed(msg)) if msg.contains("Bass BP1 Pro")
+        ));
     }
 
     #[test]
