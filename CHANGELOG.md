@@ -5,6 +5,12 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- Title-bar minimize and close buttons no longer stop responding on Linux/Wayland after
+  the window has been hidden to the tray and shown again. Tauri/tao updated to 2.13/0.38,
+  which includes the Wayland decoration fix. The tray's **Show** also unminimizes the
+  window now.
+
 ### Added
 - **macOS support** (11 or later), build from source only: no signed release or in-app
   updates yet. By [@feiry](https://github.com/feiry).
